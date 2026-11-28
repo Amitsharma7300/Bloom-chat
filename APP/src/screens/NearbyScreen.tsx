@@ -210,8 +210,14 @@ export default function NearbyScreen({
         ) : people.length === 0 ? (
           <View style={styles.emptyBox}>
             <Ionicons name="location-outline" size={28} color={palette.coral} />
-            <Text style={styles.emptyTitle}>No one within {radiusKm} km</Text>
-            <Text style={styles.emptySub}>Try widening the radius to 100 km or Worldwide to meet more members.</Text>
+            <Text style={styles.emptyTitle}>
+              {radiusKm > 0 ? `No one within ${radiusKm} km` : 'No members found yet'}
+            </Text>
+            <Text style={styles.emptySub}>
+              {radiusKm > 0
+                ? 'Try widening the radius to 100 km or Worldwide to meet more members.'
+                : 'Real members in your area will appear here as they join Bloom.'}
+            </Text>
           </View>
         ) : (
           <View style={styles.grid}>

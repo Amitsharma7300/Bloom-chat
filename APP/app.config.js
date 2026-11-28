@@ -4,8 +4,8 @@ const androidAppId = process.env.ADMOB_ANDROID_APP_ID || 'ca-app-pub-39402560999
 const iosAppId = process.env.ADMOB_IOS_APP_ID || 'ca-app-pub-3940256099942544~1458002511';
 const productionApiUrl = 'https://bloom-chatapp.onrender.com';
 
-if (process.env.NODE_ENV === 'production' && (!process.env.ADMOB_ANDROID_APP_ID || !process.env.ADMOB_IOS_APP_ID)) {
-  throw new Error('Set ADMOB_ANDROID_APP_ID and ADMOB_IOS_APP_ID for a production build');
+if (process.env.REQUIRE_PROD_ADMOB === '1' && (!process.env.ADMOB_ANDROID_APP_ID || !process.env.ADMOB_IOS_APP_ID)) {
+  throw new Error('Set ADMOB_ANDROID_APP_ID and ADMOB_IOS_APP_ID for a production store build');
 }
 
 module.exports = {
