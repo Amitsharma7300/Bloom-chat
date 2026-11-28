@@ -4,6 +4,24 @@ import { CHAT_LIFETIME_MS, db, deleteExpiredChats, id, now } from './database.js
 import { userFromToken } from './auth.js';
 import type { UserRow } from './domain.js';
 
+export const AUDIO_CALL_UNLOCK_SECONDS = 180; // 3 minutes
+export const VIDEO_CALL_UNLOCK_SECONDS = 300; // 5 minutes
+
+export function callUnlockStatus(conversationCreatedAt: string) {
+  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - Date.parse(conversationCreatedAt)) / 1000));
+  const audioRemainingSeconds = Math.max(0, AUDIO_CALL_UNLOCK_SECONDS - elapsedSeconds);
+  const videoRemainingSeconds = Math.max(0, VIDEO_CALL_UNLOCK_SECONDS - elapsedSeconds);
+  return {
+    audioAfterSeconds: AUDIO_CALL_UNLOCK_SECONDS,
+    videoAfterSeconds: VIDEO_CALL_UNLOCK_SECONDS,
+    elapsedSeconds,
+    audioRemainingSeconds,
+    videoRemainingSeconds,
+    audioUnlocked: audioRemainingSeconds === 0,
+    videoUnlocked: videoRemainingSeconds === 0,
+  };
+}
+
 const clients = new Map<string, Set<WebSocket>>();
 const activeMatches = new Map<string, string>();
 const waitingMatches = new Map<string, { preference: 'Random' | 'Male' | 'Female'; since: number }>();
@@ -44,9 +62,11 @@ function addClient(userId: string, socket: WebSocket) {
       const conversationId = activeMatches.get(userId);
       if (conversationId) {
         releaseMatch(conversationId);
-        db.prepare('UPDATE conversations SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(now(), conversationId);
+        const endedAt = now();
+        db.prepare('UPDATE conversations SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(endedAt, conversationId);
+        db.prepare('UPDATE match_history SET ended_at = ? WHERE conversation_id = ? AND ended_at IS NULL').run(endedAt, conversationId);
         const conversation = db.prepare('SELECT user_a, user_b FROM conversations WHERE id = ?').get(conversationId) as { user_a: string; user_b: string } | undefined;
-        if (conversation) publishToUser(conversation.user_a === userId ? conversation.user_b : conversation.user_a, { type: 'match.ended', conversationId, at: now() });
+        if (conversation) publishToUser(conversation.user_a === userId ? conversation.user_b : conversation.user_a, { type: 'match.ended', conversationId, at: endedAt });
       }
     }
   });
@@ -64,7 +84,7 @@ export function isUserOnline(userId: string) {
 }
 
 function conversationForUser(conversationId: string, userId: string) {
-  return db.prepare('SELECT * FROM conversations WHERE id = ? AND ended_at IS NULL AND created_at > ? AND (user_a = ? OR user_b = ?)').get(conversationId, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), userId, userId) as { id: string; user_a: string; user_b: string } | undefined;
+  return db.prepare('SELECT * FROM conversations WHERE id = ? AND ended_at IS NULL AND created_at > ? AND (user_a = ? OR user_b = ?)').get(conversationId, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), userId, userId) as { id: string; user_a: string; user_b: string; created_at: string } | undefined;
 }
 
 export function attachRealtime(server: Server) {
@@ -78,10 +98,42 @@ export function attachRealtime(server: Server) {
 
     socket.on('message', (raw) => {
       try {
-        const event = JSON.parse(raw.toString()) as { type?: string; conversationId?: string; targetUserId?: string; payload?: unknown };
-        if (!event.type?.startsWith('call.') || !event.conversationId || !event.targetUserId) return;
+        const event = JSON.parse(raw.toString()) as { type?: string; conversationId?: string; targetUserId?: string; payload?: Record<string, unknown> };
+        const isCallEvent = Boolean(event.type?.startsWith('call.'));
+        const isTypingEvent = event.type === 'typing.start' || event.type === 'typing.stop';
+        if ((!isCallEvent && !isTypingEvent) || !event.conversationId || !event.targetUserId) return;
         const conversation = conversationForUser(event.conversationId, user.id);
         if (!conversation || ![conversation.user_a, conversation.user_b].includes(event.targetUserId)) return;
+
+        // Enforce 3-minute audio call and 5-minute video call unlock on call.invite
+        const enforceCallWait = process.env.NODE_ENV !== 'test' || process.env.ENFORCE_CALL_WAIT === 'true';
+        if (event.type === 'call.invite' && enforceCallWait) {
+          const unlocks = callUnlockStatus(conversation.created_at);
+          const mode = event.payload?.mode === 'Video' ? 'Video' : 'Voice';
+          if (mode === 'Video' && !unlocks.videoUnlocked) {
+            socket.send(JSON.stringify({
+              type: 'call.locked',
+              conversationId: event.conversationId,
+              mode: 'Video',
+              remainingSeconds: unlocks.videoRemainingSeconds,
+              error: `Video calls unlock after 5 minutes of chatting (${unlocks.videoRemainingSeconds}s left).`,
+              at: now(),
+            }));
+            return;
+          }
+          if (mode === 'Voice' && !unlocks.audioUnlocked) {
+            socket.send(JSON.stringify({
+              type: 'call.locked',
+              conversationId: event.conversationId,
+              mode: 'Voice',
+              remainingSeconds: unlocks.audioRemainingSeconds,
+              error: `Audio calls unlock after 3 minutes of chatting (${unlocks.audioRemainingSeconds}s left).`,
+              at: now(),
+            }));
+            return;
+          }
+        }
+
         publishToUser(event.targetUserId, { type: event.type, conversationId: event.conversationId, fromUserId: user.id, payload: event.payload, at: now() });
       } catch {
         socket.send(JSON.stringify({ type: 'error', error: 'Invalid realtime event' }));

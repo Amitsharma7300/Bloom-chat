@@ -8,11 +8,13 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
-    "test:e2e": "npm run build && node scripts/e2e.mjs && node scripts/ads-e2e.mjs && node scripts/creator-e2e.mjs"
+    "test:e2e": "npm run build && node scripts/e2e.mjs && node scripts/ads-e2e.mjs && node scripts/creator-e2e.mjs && node scripts/features-e2e.mjs"
   },
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "dependencies": {
-    "better-sqlite3": "^13.0.3",
+    "better-sqlite3": "^13.2.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

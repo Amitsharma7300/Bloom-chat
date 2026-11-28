@@ -1,13 +1,29 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
-import type { ChatMessage, ConversationSummary, Partner, SessionUser } from '../types/chat';
+import type {
+  BlockedPartner,
+  CallUnlocks,
+  ChatMessage,
+  ChatMode,
+  CoinTransactionItem,
+  CoinVoucherItem,
+  CoinWalletStats,
+  ConversationSummary,
+  MailItem,
+  MailboxType,
+  MatchHistoryItem,
+  NotificationItem,
+  Partner,
+  SessionUser,
+  UserProfileDetail,
+} from '../types/chat';
 import type { MatchPreference } from '../components/MatchPreferenceModal';
 
 const TOKEN_KEY = 'bloom_api_token';
 type IceServerConfig = { urls: string | string[]; username?: string; credential?: string };
 const configuredUrl = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '');
-const API_ORIGINS = [...new Set([configuredUrl ?? (Platform.OS === 'android' ? 'http://10.0.2.2:5000' : 'http://localhost:5000'), ...(Platform.OS === 'android' ? ['http://10.0.2.2:5000'] : [])])];
+const API_ORIGINS = [...new Set([configuredUrl ?? (Platform.OS === 'android' ? 'http://localhost:5000' : 'http://localhost:5000'), ...(Platform.OS === 'android' ? ['http://10.0.2.2:5000', 'http://localhost:5000'] : [])])];
 let activeApiOrigin = API_ORIGINS[0];
 const realtimeSockets = new Set<WebSocket>();
 const pendingRealtimeEvents: unknown[] = [];
@@ -17,7 +33,7 @@ async function setToken(token: string) { if (Platform.OS === 'web') await AsyncS
 async function removeToken() { if (Platform.OS === 'web') await AsyncStorage.removeItem(TOKEN_KEY); else await SecureStore.deleteItemAsync(TOKEN_KEY); }
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number, public code?: string) { super(message); }
+  constructor(message: string, public status: number, public code?: string, public payload?: Record<string, unknown>) { super(message); }
 }
 
 async function request<T>(path: string, init: RequestInit = {}, requiresAuth = true): Promise<T> {
@@ -25,7 +41,7 @@ async function request<T>(path: string, init: RequestInit = {}, requiresAuth = t
   for (const origin of [activeApiOrigin, ...API_ORIGINS.filter((candidate) => candidate !== activeApiOrigin)]) {
     let response: Response;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), path.endsWith('/images') || path.endsWith('/image') || path.endsWith('/view') || path.startsWith('/creator/selfie') || path.startsWith('/creator/otp-photo') ? 40_000 : 5000);
+    const timeout = setTimeout(() => controller.abort(), path.endsWith('/images') || path.endsWith('/image') || path.endsWith('/view') || path.startsWith('/creator/selfie') || path.startsWith('/creator/otp-photo') ? 40_000 : 8000);
     try {
       response = await fetch(`${origin}/api/v1${path}`, {
         ...init,
@@ -39,7 +55,7 @@ async function request<T>(path: string, init: RequestInit = {}, requiresAuth = t
     }
     activeApiOrigin = origin;
     const payload = response.status === 204 ? null : await response.json().catch(() => ({}));
-    if (!response.ok) throw new ApiError(payload?.error ?? 'Bloom service is unavailable', response.status, payload?.code);
+    if (!response.ok) throw new ApiError(payload?.error ?? 'Bloom service is unavailable', response.status, payload?.code, payload ?? undefined);
     return payload as T;
   }
   throw new ApiError('Could not connect to Bloom. Check your network and try again.', 0);
@@ -54,6 +70,35 @@ export async function getCurrentUser() {
 export async function updatePreferences(preferences: { theme?: 'light' | 'dark'; fontScale?: number }) {
   return (await request<{ user: SessionUser }>('/me/preferences', { method: 'PATCH', body: JSON.stringify(preferences) })).user;
 }
+export async function updateProfile(profile: {
+  name?: string;
+  gender?: 'Man' | 'Woman' | 'Other';
+  about?: string;
+  interests?: string[];
+  city?: string;
+  area?: string;
+  country?: string;
+  countryCode?: string;
+  originCountry?: string;
+  originCountryCode?: string;
+  language?: string;
+  locationConsent?: boolean;
+}) {
+  return (await request<{ user: SessionUser }>('/me', { method: 'PATCH', body: JSON.stringify(profile) })).user;
+}
+export async function updateLocation(location: {
+  latitude?: number | null;
+  longitude?: number | null;
+  city?: string;
+  area?: string;
+  country?: string;
+  countryCode?: string;
+  originCountry?: string;
+  originCountryCode?: string;
+  locationConsent?: boolean;
+}) {
+  return (await request<{ user: SessionUser }>('/me/location', { method: 'PATCH', body: JSON.stringify(location) })).user;
+}
 
 export async function getIceServers() {
   return (await request<{ iceServers: IceServerConfig[] }>('/rtc/ice-servers')).iceServers;
@@ -67,17 +112,76 @@ export async function createSession(gender: 'Man' | 'Woman') {
 
 export async function clearApiSession() { await removeToken(); }
 export async function getPeople() { return (await request<{ people: Partner[] }>('/people')).people; }
+export async function getUserProfile(userId: string) { return (await request<{ profile: UserProfileDetail }>(`/users/${userId}/profile`)).profile; }
+export async function getNearbyPeople(radiusKm?: number, gender: 'All' | 'Man' | 'Woman' = 'All') {
+  const params = new URLSearchParams();
+  if (radiusKm && radiusKm > 0) params.set('radiusKm', String(radiusKm));
+  if (gender !== 'All') params.set('gender', gender);
+  const qs = params.toString();
+  return request<{
+    viewerHasLocation: boolean;
+    viewerPremium: boolean;
+    viewerCity: string;
+    viewerCountry: string;
+    viewerFlag: string;
+    people: Partner[];
+  }>(`/people/nearby${qs ? `?${qs}` : ''}`);
+}
+
+export async function getDatingCards() {
+  return request<{
+    date: string;
+    refreshesAt: string;
+    totalToday: number;
+    swipedToday: number;
+    remaining: number;
+    cards: Partner[];
+  }>('/dating/cards');
+}
+export async function swipeDatingCard(targetId: string, action: 'like' | 'pass' | 'super') {
+  return request<{ swiped: true; action: string; mutual: boolean }>(`/dating/cards/${targetId}/swipe`, { method: 'POST', body: JSON.stringify({ action }) });
+}
+
 export async function getFriends() { return (await request<{ friends: Partner[] }>('/friends')).friends; }
 export async function getFriendRequests() { return request<{ incoming: Partner[]; outgoing: string[] }>('/friend-requests'); }
 export async function acceptFriendRequest(senderId: string) { return request<{ friend: Partner }>(`/friend-requests/${senderId}/accept`, { method: 'POST' }); }
 export async function declineFriendRequest(senderId: string) { return request<null>(`/friend-requests/${senderId}`, { method: 'DELETE' }); }
 export async function getConversations() { return (await request<{ conversations: ConversationSummary[] }>('/conversations')).conversations; }
 
-export async function createMatch(preference: MatchPreference) {
-  return request<{ waiting: true } | { conversationId: string; partner: Partner; user: SessionUser }>('/matches', { method: 'POST', body: JSON.stringify({ preference }) });
+export async function createMatch(preference: MatchPreference, mode: ChatMode = 'Text') {
+  return request<{ waiting: true } | { conversationId: string; createdAt: string; callUnlocks: CallUnlocks; partner: Partner; user: SessionUser }>('/matches', { method: 'POST', body: JSON.stringify({ preference, mode }) });
 }
 export async function leaveMatchQueue() { return request<null>('/matches/waiting', { method: 'DELETE' }); }
 export async function endMatch(conversationId: string) { return request<null>(`/matches/${conversationId}/end`, { method: 'POST' }); }
+export async function getMatchHistory() {
+  return request<{ totalMatches: number; history: MatchHistoryItem[] }>('/matches/history');
+}
+
+// Block & Unblock
+export async function getBlockedUsers() { return (await request<{ blocked: BlockedPartner[] }>('/blocks')).blocked; }
+export async function blockUser(partnerId: string) { return request<null>(`/blocks/${partnerId}`, { method: 'POST' }); }
+export async function unblockUser(partnerId: string) { return request<null>(`/blocks/${partnerId}`, { method: 'DELETE' }); }
+
+// General & Creator Mailboxes
+export async function getMails(mailbox: MailboxType = 'general', folder: 'inbox' | 'sent' = 'inbox') {
+  return request<{
+    mailbox: MailboxType;
+    folder: 'inbox' | 'sent';
+    mails: MailItem[];
+    unreadGeneral: number;
+    unreadCreator: number;
+    isCreator: boolean;
+  }>(`/mail?mailbox=${mailbox}&folder=${folder}`);
+}
+export async function sendMail(recipientId: string, body: string, subject = '', mailboxType: MailboxType = 'general') {
+  return (await request<{ mail: MailItem }>('/mail', { method: 'POST', body: JSON.stringify({ recipientId, subject, body, mailboxType }) })).mail;
+}
+export async function markMailRead(mailId: string) { return request<{ readAt: string }>(`/mail/${mailId}/read`, { method: 'PATCH' }); }
+export async function deleteMail(mailId: string) { return request<null>(`/mail/${mailId}`, { method: 'DELETE' }); }
+
+// Notifications
+export async function getNotifications() { return request<{ unreadCount: number; notifications: NotificationItem[] }>('/notifications'); }
+export async function markAllNotificationsRead() { return request<null>('/notifications/read-all', { method: 'PATCH' }); }
 
 export type AdStatus = { enabled: boolean; premium: boolean; frequency: number; completedSinceAd: number; due: boolean; ticketId: string | null; androidUnitId: string; iosUnitId: string };
 export type AdCheckpoint = 'terms' | 'gender' | 'launch' | 'start_chat' | 'resume' | 'retry';
@@ -107,27 +211,63 @@ export async function finishAdAttempt(attemptId: string, result: 'failed' | 'imp
 
 export type CreatorOverview = {
   application: { id: string; status: 'selfie_required' | 'otp_required' | 'under_review' | 'approved' | 'rejected'; submittedAt: string | null; reviewerNote: string | null } | null;
+  isCreator: boolean;
   verificationAvailable: boolean;
-  wallet: { purchasedCoins: number; earnedCoins: number; totalCoins: number; eligibleCoins: number };
+  wallet: CoinWalletStats;
   config: { coinName: string; rupeesPerCoin: number; minTopupRupees: number; minWithdrawalCoins: number; creatorSharePercent: number };
   packages: { coins: number; enabled: number; android_product_id: string; ios_product_id: string }[];
-  transactions: { id: string; type: string; purchasedDelta: number; earnedDelta: number; createdAt: string }[];
+  transactions: CoinTransactionItem[];
   withdrawals: { id: string; coins: number; payoutPaise: number; commissionPaise: number; status: string; createdAt: string; note: string | null }[];
+  vouchers: CoinVoucherItem[];
+  sandboxEnabled: boolean;
 };
 export async function getCreatorOverview() { return request<CreatorOverview>('/creator/overview'); }
 export async function applyCreator() { return request('/creator/apply', { method: 'POST', body: JSON.stringify({ biometricConsent: true }) }); }
 export async function submitCreatorSelfie(image: string) { return request('/creator/selfie', { method: 'POST', body: JSON.stringify({ image }) }); }
 export async function generateCreatorCode() { return request<{ code: string; expiresAt: string }>('/creator/otp', { method: 'POST' }); }
 export async function submitCreatorCodePhoto(image: string) { return request('/creator/otp-photo', { method: 'POST', body: JSON.stringify({ image }) }); }
-export async function transferCoins(recipientBloomId: string, amount: number, clientRequestId: string) { return request('/creator/coins/transfer', { method: 'POST', body: JSON.stringify({ recipientBloomId, amount, clientRequestId }) }); }
+export async function transferCoins(recipientBloomId: string, amount: number, clientRequestId: string, note = '') {
+  return request<{ wallet: CoinWalletStats; recipientWallet: CoinWalletStats; transferId: string; duplicate: boolean }>('/creator/coins/transfer', { method: 'POST', body: JSON.stringify({ recipientBloomId, amount, clientRequestId, note }) });
+}
 export async function requestCreatorWithdrawal(coins: number, clientRequestId: string) { return request('/creator/withdrawals', { method: 'POST', body: JSON.stringify({ coins, clientRequestId }) }); }
 
+// Unified Coins, Vouchers & Trading
+export type CoinWalletOverview = {
+  isCreator: boolean;
+  wallet: CoinWalletStats;
+  config: { coinName: string; rupeesPerCoin: number; minTopupRupees: number; minWithdrawalCoins: number; creatorSharePercent: number };
+  packages: { coins: number; enabled: number; android_product_id: string; ios_product_id: string }[];
+  transactions: CoinTransactionItem[];
+  vouchers: CoinVoucherItem[];
+  orders: { id: string; platform: string; packageCoins: number; amountRupees: number; status: string; createdAt: string; creditedAt: string | null }[];
+  sandboxEnabled: boolean;
+};
+export async function getCoinWallet() { return request<CoinWalletOverview>('/coins/wallet'); }
+export async function sendCoins(payload: { recipientId?: string; recipientBloomId?: string; amount: number; clientRequestId: string; note?: string; conversationId?: string }) {
+  return request<{ wallet: CoinWalletStats; recipientWallet: CoinWalletStats; transferId: string; duplicate: boolean }>('/coins/send', { method: 'POST', body: JSON.stringify(payload) });
+}
+export async function createCoinVoucher(coins: number, note = '') {
+  return request<{ voucher: { code: string; coins: number; amountRupees: number; status: string; note: string }; wallet: CoinWalletStats }>('/coins/vouchers/create', { method: 'POST', body: JSON.stringify({ coins, note }) });
+}
+export async function redeemCoinVoucher(code: string) {
+  return request<{ redeemed: true; code: string; coins: number; amountRupees: number; wallet: CoinWalletStats }>('/coins/vouchers/redeem', { method: 'POST', body: JSON.stringify({ code }) });
+}
+export async function cancelCoinVoucher(code: string) {
+  return request<{ cancelled: true; wallet: CoinWalletStats }>(`/coins/vouchers/${encodeURIComponent(code)}/cancel`, { method: 'POST' });
+}
+export async function purchaseCoinsSandbox(coins: number, paymentMethod: 'upi' | 'card' | 'play_store' | 'apple_pay' = 'upi') {
+  return request<{ orderId: string; coins: number; amountRupees: number; status: string; wallet: CoinWalletStats }>('/coins/orders/sandbox-purchase', { method: 'POST', body: JSON.stringify({ coins, paymentMethod }) });
+}
+
 export async function openConversation(partnerId: string) {
-  return request<{ conversationId: string; partner: Partner }>('/conversations', { method: 'POST', body: JSON.stringify({ partnerId }) });
+  return request<{ conversationId: string; createdAt: string; callUnlocks: CallUnlocks; partner: Partner }>('/conversations', { method: 'POST', body: JSON.stringify({ partnerId }) });
 }
 
 export async function getMessages(conversationId: string) {
-  return (await request<{ messages: ChatMessage[] }>(`/conversations/${conversationId}/messages`)).messages;
+  return (await request<{ messages: ChatMessage[]; conversationCreatedAt: string; callUnlocks: CallUnlocks }>(`/conversations/${conversationId}/messages`)).messages;
+}
+export async function getConversationDetails(conversationId: string) {
+  return request<{ messages: ChatMessage[]; conversationCreatedAt: string; callUnlocks: CallUnlocks }>(`/conversations/${conversationId}/messages`);
 }
 
 export async function sendMessage(conversationId: string, type: ChatMessage['type'], text: string, metadata: Record<string, unknown> = {}, oneView = false) {
@@ -144,10 +284,22 @@ export async function getImage(conversationId: string, messageId: string) {
 }
 
 export async function addFriend(partnerId: string) { return request<{ friend: Partner; status: 'pending' | 'friends' }>(`/friends/${partnerId}`, { method: 'POST' }); }
-export async function blockUser(partnerId: string) { return request<null>(`/blocks/${partnerId}`, { method: 'POST' }); }
 export async function likeUser(partnerId: string, kind: 'like' | 'super') { return request<{ liked: boolean; mutual: boolean }>(`/likes/${partnerId}`, { method: 'POST', body: JSON.stringify({ kind }) }); }
 export async function transferPoints(recipientId: string, amount: number) { return (await request<{ user: SessionUser }>('/points/transfer', { method: 'POST', body: JSON.stringify({ recipientId, amount }) })).user; }
-export async function reportUser(reportedId: string, conversationId: string, reason: string) { return request<{ reported: true }>('/reports', { method: 'POST', body: JSON.stringify({ reportedId, conversationId, reason }) }); }
+export async function reportUser(reportedId: string, conversationId: string | undefined, reason: string, options?: { category?: string; details?: string; alsoBlock?: boolean }) {
+  return request<{ reported: true; reportId: string; blocked: boolean }>('/reports', {
+    method: 'POST',
+    body: JSON.stringify({
+      reportedId,
+      ...(conversationId ? { conversationId } : {}),
+      category: options?.category ?? reason,
+      reason,
+      details: options?.details ?? '',
+      alsoBlock: options?.alsoBlock ?? false,
+    }),
+  });
+}
+
 export function connectRealtime(onEvent: (event: any) => void) {
   let socket: WebSocket | null = null;
   let disposed = false;

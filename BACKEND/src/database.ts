@@ -116,15 +116,94 @@ db.exec(`
     expires_at TEXT,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS match_history (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT,
+    user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_b TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    preference TEXT NOT NULL DEFAULT 'Random',
+    mode TEXT NOT NULL DEFAULT 'Text',
+    matched_at TEXT NOT NULL,
+    ended_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS match_history_user_a_idx ON match_history(user_a, matched_at DESC);
+  CREATE INDEX IF NOT EXISTS match_history_user_b_idx ON match_history(user_b, matched_at DESC);
+
+  CREATE TABLE IF NOT EXISTS mails (
+    id TEXT PRIMARY KEY,
+    sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    mailbox_type TEXT NOT NULL CHECK(mailbox_type IN ('general', 'creator')),
+    subject TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL,
+    read_at TEXT,
+    created_at TEXT NOT NULL,
+    CHECK(sender_id <> recipient_id)
+  );
+  CREATE INDEX IF NOT EXISTS mails_recipient_idx ON mails(recipient_id, mailbox_type, created_at DESC);
+  CREATE INDEX IF NOT EXISTS mails_sender_idx ON mails(sender_id, mailbox_type, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS dating_swipes (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    action TEXT NOT NULL CHECK(action IN ('like', 'pass', 'super')),
+    swipe_date TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, target_id, swipe_date)
+  );
+  CREATE INDEX IF NOT EXISTS dating_swipes_date_idx ON dating_swipes(user_id, swipe_date);
+
+  CREATE TABLE IF NOT EXISTS coin_vouchers (
+    code TEXT PRIMARY KEY,
+    creator_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    coins INTEGER NOT NULL CHECK(coins > 0),
+    amount_paise INTEGER NOT NULL CHECK(amount_paise > 0),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'redeemed', 'cancelled')),
+    redeemed_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    redeemed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS coin_vouchers_creator_idx ON coin_vouchers(creator_user_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    reference_id TEXT,
+    read_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS notifications_user_idx ON notifications(user_id, created_at DESC);
 `);
 
 const messageColumns = db.pragma('table_info(messages)') as { name: string }[];
 if (!messageColumns.some((column) => column.name === 'one_view')) db.exec('ALTER TABLE messages ADD COLUMN one_view INTEGER NOT NULL DEFAULT 0');
 if (!messageColumns.some((column) => column.name === 'viewed_at')) db.exec('ALTER TABLE messages ADD COLUMN viewed_at TEXT');
 db.exec('CREATE INDEX IF NOT EXISTS conversations_expiry_idx ON conversations(created_at)');
+
 const userColumns = db.pragma('table_info(users)') as { name: string }[];
 if (!userColumns.some((column) => column.name === 'theme')) db.exec("ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'light' CHECK(theme IN ('light', 'dark'))");
 if (!userColumns.some((column) => column.name === 'font_scale')) db.exec('ALTER TABLE users ADD COLUMN font_scale REAL NOT NULL DEFAULT 1 CHECK(font_scale BETWEEN 0.8 AND 1.5)');
+if (!userColumns.some((column) => column.name === 'latitude')) db.exec('ALTER TABLE users ADD COLUMN latitude REAL');
+if (!userColumns.some((column) => column.name === 'longitude')) db.exec('ALTER TABLE users ADD COLUMN longitude REAL');
+if (!userColumns.some((column) => column.name === 'area')) db.exec("ALTER TABLE users ADD COLUMN area TEXT NOT NULL DEFAULT ''");
+if (!userColumns.some((column) => column.name === 'country_code')) db.exec("ALTER TABLE users ADD COLUMN country_code TEXT NOT NULL DEFAULT ''");
+if (!userColumns.some((column) => column.name === 'origin_country')) db.exec("ALTER TABLE users ADD COLUMN origin_country TEXT NOT NULL DEFAULT ''");
+if (!userColumns.some((column) => column.name === 'origin_country_code')) db.exec("ALTER TABLE users ADD COLUMN origin_country_code TEXT NOT NULL DEFAULT ''");
+if (!userColumns.some((column) => column.name === 'origin_flag')) db.exec("ALTER TABLE users ADD COLUMN origin_flag TEXT NOT NULL DEFAULT ''");
+if (!userColumns.some((column) => column.name === 'location_consent')) db.exec('ALTER TABLE users ADD COLUMN location_consent INTEGER NOT NULL DEFAULT 1');
+if (!userColumns.some((column) => column.name === 'location_updated_at')) db.exec('ALTER TABLE users ADD COLUMN location_updated_at TEXT');
+if (!userColumns.some((column) => column.name === 'is_creator')) db.exec('ALTER TABLE users ADD COLUMN is_creator INTEGER NOT NULL DEFAULT 0');
+
+const reportColumns = db.pragma('table_info(reports)') as { name: string }[];
+if (!reportColumns.some((column) => column.name === 'category')) db.exec("ALTER TABLE reports ADD COLUMN category TEXT NOT NULL DEFAULT 'Other'");
+if (!reportColumns.some((column) => column.name === 'details')) db.exec("ALTER TABLE reports ADD COLUMN details TEXT NOT NULL DEFAULT ''");
+
 db.exec(`CREATE TABLE IF NOT EXISTS one_view_payloads (
   message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
   text TEXT NOT NULL,
@@ -219,10 +298,13 @@ db.exec(`
   );
   CREATE TABLE IF NOT EXISTS coin_transactions (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    type TEXT NOT NULL CHECK(type IN ('purchase','transfer_sent','transfer_received','withdrawal_hold','withdrawal_refund')),
+    type TEXT NOT NULL CHECK(type IN ('purchase','transfer_sent','transfer_received','withdrawal_hold','withdrawal_refund','voucher_created','voucher_redeemed','voucher_cancelled')),
     purchased_delta INTEGER NOT NULL DEFAULT 0, earned_delta INTEGER NOT NULL DEFAULT 0,
     related_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
-    reference_id TEXT, created_at TEXT NOT NULL
+    reference_id TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    monetary_paise INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS coin_transactions_user_idx ON coin_transactions(user_id, created_at DESC);
   CREATE TABLE IF NOT EXISTS coin_transfer_requests (
@@ -268,11 +350,45 @@ db.exec(`
     action TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL
   );
 `);
+
+db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)');
+
+// Upgrade existing coin_transactions tables to support vouchers, notes, and monetary_paise
+db.transaction(() => {
+  const migration = 'coin_transactions_v2_vouchers';
+  if (db.prepare('SELECT 1 FROM schema_migrations WHERE name = ?').get(migration)) return;
+  const cols = db.pragma('table_info(coin_transactions)') as { name: string }[];
+  const tableSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='coin_transactions'").get() as { sql: string } | undefined)?.sql ?? '';
+  if (!tableSql.includes('voucher_redeemed') || !cols.some((c) => c.name === 'note') || !cols.some((c) => c.name === 'monetary_paise')) {
+    const hasNote = cols.some((c) => c.name === 'note');
+    const hasPaise = cols.some((c) => c.name === 'monetary_paise');
+    db.exec(`
+      CREATE TABLE coin_transactions_new (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        type TEXT NOT NULL CHECK(type IN ('purchase','transfer_sent','transfer_received','withdrawal_hold','withdrawal_refund','voucher_created','voucher_redeemed','voucher_cancelled')),
+        purchased_delta INTEGER NOT NULL DEFAULT 0, earned_delta INTEGER NOT NULL DEFAULT 0,
+        related_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        reference_id TEXT,
+        note TEXT NOT NULL DEFAULT '',
+        monetary_paise INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO coin_transactions_new (id,user_id,type,purchased_delta,earned_delta,related_user_id,reference_id,note,monetary_paise,created_at)
+      SELECT id,user_id,type,purchased_delta,earned_delta,related_user_id,reference_id,${hasNote ? 'note' : "''"},${hasPaise ? 'monetary_paise' : '0'},created_at
+      FROM coin_transactions;
+      DROP TABLE coin_transactions;
+      ALTER TABLE coin_transactions_new RENAME TO coin_transactions;
+      CREATE INDEX IF NOT EXISTS coin_transactions_user_idx ON coin_transactions(user_id, created_at DESC);
+    `);
+  }
+  db.prepare('INSERT INTO schema_migrations (name) VALUES (?)').run(migration);
+})();
+
 db.prepare('INSERT OR IGNORE INTO coin_config (id, updated_at) VALUES (1, ?)').run(new Date().toISOString());
 for (const coins of [50, 100, 200, 500, 1000]) db.prepare('INSERT OR IGNORE INTO coin_packages (coins) VALUES (?)').run(coins);
-if (!(db.pragma('table_info(coin_orders)') as {name:string}[]).some((column) => column.name === 'product_id')) db.exec("ALTER TABLE coin_orders ADD COLUMN product_id TEXT NOT NULL DEFAULT ''");
-if (!(db.pragma('table_info(creator_applications)') as {name:string}[]).some((column) => column.name === 'otp_encrypted')) db.exec('ALTER TABLE creator_applications ADD COLUMN otp_encrypted BLOB');
-if (!(db.pragma('table_info(creator_withdrawals)') as {name:string}[]).some((column) => column.name === 'client_request_id')) db.exec('ALTER TABLE creator_withdrawals ADD COLUMN client_request_id TEXT');
+if (!(db.pragma('table_info(coin_orders)') as { name: string }[]).some((column) => column.name === 'product_id')) db.exec("ALTER TABLE coin_orders ADD COLUMN product_id TEXT NOT NULL DEFAULT ''");
+if (!(db.pragma('table_info(creator_applications)') as { name: string }[]).some((column) => column.name === 'otp_encrypted')) db.exec('ALTER TABLE creator_applications ADD COLUMN otp_encrypted BLOB');
+if (!(db.pragma('table_info(creator_withdrawals)') as { name: string }[]).some((column) => column.name === 'client_request_id')) db.exec('ALTER TABLE creator_withdrawals ADD COLUMN client_request_id TEXT');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS creator_withdrawals_request_idx ON creator_withdrawals(user_id,client_request_id)');
 db.prepare('INSERT OR IGNORE INTO ad_config (id, updated_at) VALUES (1, ?)').run(new Date().toISOString());
 for (const [category, names] of Object.entries({
@@ -304,7 +420,6 @@ export function deleteExpiredChats() {
 const friendColumns = db.pragma('table_info(friends)') as { name: string }[];
 if (!friendColumns.some((column) => column.name === 'approved_at')) db.exec('ALTER TABLE friends ADD COLUMN approved_at TEXT');
 
-db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)');
 db.transaction(() => {
   const migration = 'legacy_friends_to_requests_v1';
   if (db.prepare('SELECT 1 FROM schema_migrations WHERE name = ?').get(migration)) return;
@@ -319,21 +434,35 @@ db.transaction(() => {
 if (process.env.NODE_ENV !== 'production') {
   const timestamp = new Date().toISOString();
   const previewPeople = [
-    { id: 'demo_maya', bloomId: 'BLOOM-DEMO01', name: 'Maya', country: 'Spain', city: 'Barcelona', flag: '🇪🇸', age: 24, gender: 'Woman', language: 'English', level: 18, verified: 1, about: 'Coffee, weekend trips, and good conversations.', interests: ['Travel', 'Music', 'Coffee'], seed: 'bloom-maya' },
-    { id: 'demo_noah', bloomId: 'BLOOM-DEMO02', name: 'Noah', country: 'Canada', city: 'Toronto', flag: '🇨🇦', age: 27, gender: 'Man', language: 'English', level: 12, verified: 1, about: 'Design, cooking, and sharing playlists.', interests: ['Design', 'Food', 'Movies'], seed: 'bloom-noah' },
-    { id: 'demo_aisha', bloomId: 'BLOOM-DEMO03', name: 'Aisha', country: 'United Kingdom', city: 'London', flag: '🇬🇧', age: 23, gender: 'Woman', language: 'English', level: 21, verified: 1, about: 'Books, live music, and spontaneous travel.', interests: ['Books', 'Concerts', 'Travel'], seed: 'bloom-aisha' },
-    { id: 'demo_arjun', bloomId: 'BLOOM-DEMO04', name: 'Arjun', country: 'India', city: 'Bengaluru', flag: '🇮🇳', age: 26, gender: 'Man', language: 'Hindi', level: 16, verified: 0, about: 'Tech by day, cricket and anime by night.', interests: ['Tech', 'Cricket', 'Anime'], seed: 'bloom-arjun' },
-    { id: 'demo_sofia', bloomId: 'BLOOM-DEMO05', name: 'Sofia', country: 'Brazil', city: 'Rio de Janeiro', flag: '🇧🇷', age: 25, gender: 'Woman', language: 'Portuguese', level: 24, verified: 1, about: 'Beach days, photography, and meeting kind people.', interests: ['Photos', 'Fitness', 'Beach'], seed: 'bloom-sofia' },
+    { id: 'demo_maya', bloomId: 'BLOOM-DEMO01', name: 'Maya', country: 'Spain', countryCode: 'ES', city: 'Barcelona', area: 'Eixample', lat: 41.3874, lng: 2.1686, flag: '🇪🇸', age: 24, gender: 'Woman', language: 'English', level: 18, verified: 1, isCreator: 1, about: 'Coffee, weekend trips, and good conversations.', interests: ['Travel', 'Music', 'Coffee'], seed: 'bloom-maya' },
+    { id: 'demo_noah', bloomId: 'BLOOM-DEMO02', name: 'Noah', country: 'Canada', countryCode: 'CA', city: 'Toronto', area: 'Downtown Core', lat: 43.6532, lng: -79.3832, flag: '🇨🇦', age: 27, gender: 'Man', language: 'English', level: 12, verified: 1, isCreator: 0, about: 'Design, cooking, and sharing playlists.', interests: ['Design', 'Food', 'Movies'], seed: 'bloom-noah' },
+    { id: 'demo_aisha', bloomId: 'BLOOM-DEMO03', name: 'Aisha', country: 'United Kingdom', countryCode: 'GB', city: 'London', area: 'Soho', lat: 51.5136, lng: -0.1365, flag: '🇬🇧', age: 23, gender: 'Woman', language: 'English', level: 21, verified: 1, isCreator: 0, about: 'Books, live music, and spontaneous travel.', interests: ['Books', 'Concerts', 'Travel'], seed: 'bloom-aisha' },
+    { id: 'demo_arjun', bloomId: 'BLOOM-DEMO04', name: 'Arjun', country: 'India', countryCode: 'IN', city: 'Bengaluru', area: 'Koramangala', lat: 12.9352, lng: 77.6245, flag: '🇮🇳', age: 26, gender: 'Man', language: 'Hindi', level: 16, verified: 0, isCreator: 0, about: 'Tech by day, cricket and anime by night.', interests: ['Tech', 'Cricket', 'Anime'], seed: 'bloom-arjun' },
+    { id: 'demo_sofia', bloomId: 'BLOOM-DEMO05', name: 'Sofia', country: 'Brazil', countryCode: 'BR', city: 'Rio de Janeiro', area: 'Copacabana', lat: -22.9711, lng: -43.1822, flag: '🇧🇷', age: 25, gender: 'Woman', language: 'Portuguese', level: 24, verified: 1, isCreator: 0, about: 'Beach days, photography, and meeting kind people.', interests: ['Photos', 'Fitness', 'Beach'], seed: 'bloom-sofia' },
+    { id: 'demo_priya', bloomId: 'BLOOM-DEMO06', name: 'Priya', country: 'India', countryCode: 'IN', city: 'Bengaluru', area: 'Indiranagar', lat: 12.9784, lng: 77.6408, flag: '🇮🇳', age: 24, gender: 'Woman', language: 'Hindi', level: 22, verified: 1, isCreator: 1, about: 'Music creator, cafe hopper, and late-night storyteller.', interests: ['Music', 'Cafes', 'Art'], seed: 'bloom-priya' },
+    { id: 'demo_kabir', bloomId: 'BLOOM-DEMO07', name: 'Kabir', country: 'India', countryCode: 'IN', city: 'Mumbai', area: 'Bandra West', lat: 19.0596, lng: 72.8295, flag: '🇮🇳', age: 25, gender: 'Man', language: 'Hindi', level: 15, verified: 1, isCreator: 0, about: 'Ocean runs, films, and meaningful chats.', interests: ['Films', 'Fitness', 'Travel'], seed: 'bloom-kabir' },
   ] as const;
   const insertPreview = db.prepare(`INSERT OR IGNORE INTO users
-    (id, token_hash, bloom_id, name, avatar, country, city, flag, age, gender, language, level, verified, about, interests, points, is_demo, created_at, updated_at)
-    VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 120, 1, ?, ?)`);
+    (id, token_hash, bloom_id, name, avatar, country, country_code, city, area, latitude, longitude, flag, origin_country, origin_country_code, origin_flag, age, gender, language, level, verified, is_creator, about, interests, points, is_demo, created_at, updated_at)
+    VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 120, 1, ?, ?)`);
+  const updatePreviewGeo = db.prepare(`UPDATE users SET country_code=?, area=?, latitude=?, longitude=?, origin_country=?, origin_country_code=?, origin_flag=?, is_creator=? WHERE id=? AND is_demo=1`);
   const seedPreviews = db.transaction(() => {
     for (const person of previewPeople) {
-      insertPreview.run(person.id, person.bloomId, person.name,
+      insertPreview.run(
+        person.id, person.bloomId, person.name,
         `https://api.dicebear.com/9.x/notionists-neutral/png?seed=${person.seed}`,
-        person.country, person.city, person.flag, person.age, person.gender, person.language,
-        person.level, person.verified, person.about, JSON.stringify(person.interests), timestamp, timestamp);
+        person.country, person.countryCode, person.city, person.area, person.lat, person.lng, person.flag,
+        person.country, person.countryCode, person.flag,
+        person.age, person.gender, person.language,
+        person.level, person.verified, person.isCreator, person.about, JSON.stringify(person.interests), timestamp, timestamp
+      );
+      updatePreviewGeo.run(person.countryCode, person.area, person.lat, person.lng, person.country, person.countryCode, person.flag, person.isCreator, person.id);
+    }
+    if (process.env.NODE_ENV !== 'test') {
+      db.prepare(`INSERT OR IGNORE INTO coin_vouchers (code, creator_user_id, coins, amount_paise, status, note, created_at) VALUES (?, NULL, ?, ?, 'active', ?, ?)`)
+        .run('BLOOM-WELCOME-50', 50, 5000, 'Welcome Coin Voucher (₹50)', timestamp);
+      db.prepare(`INSERT OR IGNORE INTO coin_vouchers (code, creator_user_id, coins, amount_paise, status, note, created_at) VALUES (?, NULL, ?, ?, 'active', ?, ?)`)
+        .run('BLOOM-TRADE-100', 100, 10000, 'Starter Trade Voucher (₹100)', timestamp);
     }
   });
   seedPreviews();

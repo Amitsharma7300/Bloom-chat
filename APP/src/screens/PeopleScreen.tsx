@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Modal, StyleSheet } from 'react-native';
+import { StyleSheet } from 'react-native';
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from '../components/ThemedPrimitives';
 import { Ionicons } from '../components/ThemedPrimitives';
 import { LinearGradient } from '../components/ThemedPrimitives';
@@ -7,49 +7,255 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Partner } from '../types/chat';
 import { palette, shadow } from '../constants/theme';
 import PersonAvatar from '../components/PersonAvatar';
+import UserProfileModal from '../components/UserProfileModal';
+import { flagForCountry } from '../lib/location';
 
-interface Props { people?: Partner[]; outgoingRequests?: string[]; approvedFriendIds?: string[]; onOpenChat: (partner: Partner) => void; onAddFriend?: (partner: Partner) => void; onBack?: () => void; title?: string; }
+interface Props {
+  people?: Partner[];
+  premium?: boolean;
+  outgoingRequests?: string[];
+  approvedFriendIds?: string[];
+  onOpenChat: (partner: Partner) => void;
+  onAddFriend?: (partner: Partner) => void | Promise<void>;
+  onBlock?: (partner: Partner) => void | Promise<void>;
+  onUpgradePremium?: () => void;
+  onOpenNearby?: () => void;
+  onOpenDating?: () => void;
+  onOpenHistory?: () => void;
+  onCoinsSent?: () => void;
+  onBack?: () => void;
+  title?: string;
+}
 type Filter = 'All' | 'Women' | 'Men';
 
-export default function PeopleScreen({ people: sourcePeople = [], outgoingRequests = [], approvedFriendIds = [], onOpenChat, onAddFriend, onBack, title = 'For You' }: Props) {
+export default function PeopleScreen({
+  people: sourcePeople = [],
+  premium = false,
+  outgoingRequests = [],
+  approvedFriendIds = [],
+  onOpenChat,
+  onAddFriend,
+  onBlock,
+  onUpgradePremium,
+  onOpenNearby,
+  onOpenDating,
+  onOpenHistory,
+  onCoinsSent,
+  onBack,
+  title = 'For You',
+}: Props) {
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('All');
   const [selected, setSelected] = useState<Partner | null>(null);
   const [requested, setRequested] = useState<string[]>([]);
-  const people = useMemo(() => sourcePeople.filter((person) => {
-    const genderMatch = filter === 'All' || (filter === 'Women' ? person.gender === 'Woman' : person.gender === 'Man');
-    const textMatch = `${person.name} ${person.country} ${person.interests.join(' ')}`.toLowerCase().includes(query.toLowerCase());
-    return genderMatch && textMatch;
-  }), [filter, query, sourcePeople]);
 
-  const toggleRequest = (id: string) => { if (requested.includes(id) || outgoingRequests.includes(id) || approvedFriendIds.includes(id)) return; const person = sourcePeople.find((item) => item.id === id); if (person) onAddFriend?.(person); setRequested((current) => [...current, id]); };
+  const people = useMemo(
+    () =>
+      sourcePeople.filter((person) => {
+        const genderMatch = filter === 'All' || (filter === 'Women' ? person.gender === 'Woman' : person.gender === 'Man');
+        const textMatch = `${person.name} ${person.country} ${person.city} ${person.interests.join(' ')}`
+          .toLowerCase()
+          .includes(query.toLowerCase());
+        return genderMatch && textMatch;
+      }),
+    [filter, query, sourcePeople]
+  );
 
-  return <View style={[styles.screen, { paddingTop: insets.top + 12 }]}>
-    <View style={styles.header}>{onBack && <TouchableOpacity onPress={onBack} style={styles.back}><Ionicons name="arrow-back" size={20} color={palette.ink} /></TouchableOpacity>}<View style={{ flex: 1 }}><Text style={styles.eyebrow}>PEOPLE PICKED FOR YOU</Text><Text style={styles.title}>{title}</Text></View><View style={styles.privatePill}><Ionicons name="lock-closed" size={13} color={palette.mint} /><Text style={styles.privateText}>Private IDs</Text></View></View>
-    <View style={styles.search}><Ionicons name="search" size={18} color={palette.inkMuted} /><TextInput value={query} onChangeText={setQuery} placeholder="Search interests or country" placeholderTextColor={palette.inkMuted} style={styles.searchInput} /></View>
-    <View style={styles.filters}>{(['All', 'Women', 'Men'] as Filter[]).map((item) => <TouchableOpacity key={item} onPress={() => setFilter(item)} style={[styles.filter, filter === item && styles.filterActive]}><Text style={[styles.filterText, filter === item && styles.filterTextActive]}>{item}</Text></TouchableOpacity>)}</View>
-    <View style={styles.discoverRow}><View><Text style={styles.discoverTitle}>New connections</Text><Text style={styles.discoverSubtitle}>Send a friend request to start a private chat.</Text></View><View style={styles.countPill}><Text style={styles.countText}>{people.length}</Text></View></View>
-    <ScrollView contentContainerStyle={[styles.grid, !people.length && styles.emptyGrid]} showsVerticalScrollIndicator={false}>{people.length === 0 ? <View style={styles.empty}><View style={styles.emptyIcon}><Ionicons name="search" size={25} color={palette.coral} /></View><Text style={styles.emptyTitle}>{query ? 'No people found' : 'No members here yet'}</Text><Text style={styles.emptyText}>{query ? 'Try a different name, country, interest, or gender filter.' : 'Real member profiles will appear here when more people join Bloom.'}</Text></View> : people.map((person) => { const sent = requested.includes(person.id) || outgoingRequests.includes(person.id) || approvedFriendIds.includes(person.id); return <TouchableOpacity key={person.id} onPress={() => setSelected(person)} style={styles.card} activeOpacity={0.82}>
-      <PersonAvatar avatar={person.avatar} gender={person.gender} style={styles.image} /><LinearGradient colors={['transparent', 'rgba(18,12,25,0.9)']} style={styles.overlay} />
-      <View style={styles.online}><View style={[styles.onlineDot, (person.isDemo || !person.online) && styles.offlineDot]} /><Text style={styles.onlineText}>{person.isDemo ? 'Preview' : person.online ? 'Online' : 'Member'}</Text></View>
-      <View style={styles.cardInfo}><View style={styles.nameRow}><Text style={styles.name}>{person.name}, {person.age}</Text>{person.verified && !person.isDemo && <Ionicons name="checkmark-circle" size={15} color="#B97087" />}</View><Text style={styles.meta}>Illustrated avatar · {person.flag} {person.country}</Text><View style={styles.interests}>{person.interests.slice(0, 2).map((interest) => <View key={interest} style={styles.interest}><Text style={styles.interestText}>{interest}</Text></View>)}</View></View>
-      {!person.isDemo && <TouchableOpacity onPress={(event) => { event.stopPropagation(); toggleRequest(person.id); }} style={[styles.requestButton, sent && styles.requestSent]}><Ionicons name={sent ? 'checkmark' : 'person-add'} size={17} color={sent ? palette.mint : '#FFFFFF'} /></TouchableOpacity>}
-    </TouchableOpacity>; })}</ScrollView>
+  const toggleRequest = (id: string) => {
+    if (requested.includes(id) || outgoingRequests.includes(id) || approvedFriendIds.includes(id)) return;
+    const person = sourcePeople.find((item) => item.id === id);
+    if (person) void onAddFriend?.(person);
+    setRequested((current) => [...current, id]);
+  };
 
-    <Modal visible={selected !== null} animationType="slide" transparent onRequestClose={() => setSelected(null)}>{selected && <View style={styles.modalShade}><TouchableOpacity style={{ flex: 1 }} onPress={() => setSelected(null)} /><View style={[styles.sheet, { paddingBottom: insets.bottom + 18 }]}><View style={styles.handle} /><View style={styles.profileHero}><PersonAvatar avatar={selected.avatar} gender={selected.gender} style={styles.profileImage} /><LinearGradient colors={['transparent', 'rgba(42,11,23,0.94)']} style={StyleSheet.absoluteFill} /><TouchableOpacity onPress={() => setSelected(null)} style={styles.close}><Ionicons name="close" size={21} color="#FFFFFF" /></TouchableOpacity><View style={styles.heroInfo}><View style={styles.nameRow}><Text style={styles.profileName}>{selected.name}, {selected.age}</Text>{selected.verified && !selected.isDemo && <Ionicons name="checkmark-circle" size={20} color="#D9A6B6" />}</View><Text style={styles.profileMeta}>{selected.gender} • {selected.flag} {selected.country} • {selected.language}</Text></View></View>
-      <View style={styles.profileContent}><View style={styles.idLine}><Ionicons name="finger-print" size={17} color={palette.violet} /><Text style={styles.idText}>BLOOM-{selected.id.toUpperCase()}-{selected.age} • Private ID</Text></View><Text style={styles.about}>{selected.about}</Text><Text style={styles.sectionLabel}>INTERESTS</Text><View style={styles.profileInterests}>{selected.interests.map((interest) => <View key={interest} style={styles.profileInterest}><Text style={styles.profileInterestText}>{interest}</Text></View>)}</View><View style={styles.safetyNote}><Ionicons name="shield-checkmark" size={18} color={palette.mint} /><Text style={styles.safetyText}>{selected.isDemo ? 'Sample profile for preview' : selected.verified ? 'Age and identity verified' : 'Community safety checks active'}</Text></View>
-        {selected.isDemo ? <View style={styles.previewNote}><Ionicons name="information-circle" size={18} color={palette.violet} /><Text style={styles.previewText}>Sample profile for preview. Real member accounts are needed to chat or call.</Text></View> : <View style={styles.actions}><TouchableOpacity onPress={() => toggleRequest(selected.id)} style={[styles.friendButton, (requested.includes(selected.id) || outgoingRequests.includes(selected.id) || approvedFriendIds.includes(selected.id)) && styles.friendButtonSent]}><Ionicons name={requested.includes(selected.id) || outgoingRequests.includes(selected.id) || approvedFriendIds.includes(selected.id) ? 'checkmark-circle' : 'person-add'} size={19} color={requested.includes(selected.id) || outgoingRequests.includes(selected.id) || approvedFriendIds.includes(selected.id) ? palette.mint : palette.coral} /><Text style={[styles.friendText, (requested.includes(selected.id) || outgoingRequests.includes(selected.id) || approvedFriendIds.includes(selected.id)) && { color: palette.mint }]}>{approvedFriendIds.includes(selected.id) ? 'Friends' : requested.includes(selected.id) || outgoingRequests.includes(selected.id) ? 'Request sent' : 'Add friend'}</Text></TouchableOpacity>{approvedFriendIds.includes(selected.id) && <TouchableOpacity onPress={() => { const person = selected; setSelected(null); onOpenChat(person); }} style={styles.chatButton}><Ionicons name="chatbubble-ellipses" size={19} color="#FFFFFF" /><Text style={styles.chatText}>Start chat</Text></TouchableOpacity>}</View>}
-      </View></View></View>}</Modal>
-  </View>;
+  return (
+    <View style={[styles.screen, { paddingTop: insets.top + 12 }]}>
+      <View style={styles.header}>
+        {onBack && (
+          <TouchableOpacity onPress={onBack} style={styles.back}>
+            <Ionicons name="arrow-back" size={20} color={palette.ink} />
+          </TouchableOpacity>
+        )}
+        <View style={{ flex: 1 }}>
+          <Text style={styles.eyebrow}>PEOPLE PICKED FOR YOU</Text>
+          <Text style={styles.title}>{title}</Text>
+        </View>
+        <View style={styles.privatePill}>
+          <Ionicons name="lock-closed" size={13} color={palette.mint} />
+          <Text style={styles.privateText}>Private IDs</Text>
+        </View>
+      </View>
+
+      <View style={styles.search}>
+        <Ionicons name="search" size={18} color={palette.inkMuted} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search interests, city, or country"
+          placeholderTextColor={palette.inkMuted}
+          style={styles.searchInput}
+        />
+      </View>
+
+      {/* Quick Discovery Pills: Nearby, Dating Cards, Match History */}
+      {(onOpenNearby || onOpenDating || onOpenHistory) && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.shortcutStrip}>
+          {onOpenNearby && (
+            <TouchableOpacity onPress={onOpenNearby} style={styles.shortcutChip}>
+              <Ionicons name="location" size={14} color={palette.mint} />
+              <Text style={styles.shortcutText}>Find People Nearby</Text>
+            </TouchableOpacity>
+          )}
+          {onOpenDating && (
+            <TouchableOpacity onPress={onOpenDating} style={styles.shortcutChip}>
+              <Ionicons name="heart" size={14} color={palette.coral} />
+              <Text style={styles.shortcutText}>Dating Cards</Text>
+            </TouchableOpacity>
+          )}
+          {onOpenHistory && (
+            <TouchableOpacity onPress={onOpenHistory} style={[styles.shortcutChip, { backgroundColor: palette.goldSoft, borderColor: '#EBD3A5' }]}>
+              <Ionicons name="time" size={14} color={palette.gold} />
+              <Text style={[styles.shortcutText, { color: '#8F6A21' }]}>Match History · PRO</Text>
+            </TouchableOpacity>
+          )}
+        </ScrollView>
+      )}
+
+      <View style={styles.filters}>
+        {(['All', 'Women', 'Men'] as Filter[]).map((item) => (
+          <TouchableOpacity key={item} onPress={() => setFilter(item)} style={[styles.filter, filter === item && styles.filterActive]}>
+            <Text style={[styles.filterText, filter === item && styles.filterTextActive]}>{item}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      <View style={styles.discoverRow}>
+        <View>
+          <Text style={styles.discoverTitle}>New connections</Text>
+          <Text style={styles.discoverSubtitle}>Tap any profile for Location, Origin, Mail, Report & Coins.</Text>
+        </View>
+        <View style={styles.countPill}>
+          <Text style={styles.countText}>{people.length}</Text>
+        </View>
+      </View>
+
+      <ScrollView contentContainerStyle={[styles.grid, !people.length && styles.emptyGrid]} showsVerticalScrollIndicator={false}>
+        {people.length === 0 ? (
+          <View style={styles.empty}>
+            <View style={styles.emptyIcon}>
+              <Ionicons name="search" size={25} color={palette.coral} />
+            </View>
+            <Text style={styles.emptyTitle}>{query ? 'No people found' : 'No members here yet'}</Text>
+            <Text style={styles.emptyText}>
+              {query ? 'Try a different name, country, interest, or gender filter.' : 'Real member profiles will appear here when more people join Bloom.'}
+            </Text>
+          </View>
+        ) : (
+          people.map((person) => {
+            const sent = requested.includes(person.id) || outgoingRequests.includes(person.id) || approvedFriendIds.includes(person.id);
+            const flag = person.originFlag || person.flag || flagForCountry(person.originCountry || person.country, person.originCountryCode || person.countryCode);
+            return (
+              <TouchableOpacity key={person.id} onPress={() => setSelected(person)} style={styles.card} activeOpacity={0.82}>
+                <PersonAvatar avatar={person.avatar} gender={person.gender} style={styles.image} />
+                <LinearGradient colors={['transparent', 'rgba(18,12,25,0.92)']} style={styles.overlay} />
+                <View style={styles.online}>
+                  <View style={[styles.onlineDot, (person.isDemo || !person.online) && styles.offlineDot]} />
+                  <Text style={styles.onlineText}>{person.isCreator ? 'Creator' : person.isDemo ? 'Preview' : person.online ? 'Online' : 'Member'}</Text>
+                </View>
+                <View style={styles.cardInfo}>
+                  <View style={styles.nameRow}>
+                    <Text style={styles.name} numberOfLines={1}>{person.name}, {person.age}</Text>
+                    {person.verified && <Ionicons name="checkmark-circle" size={14} color="#73DDBB" />}
+                  </View>
+                  <Text style={styles.meta} numberOfLines={1}>
+                    {flag} {person.originCountry || person.country} · {person.distanceLabel || person.city}
+                  </Text>
+                  <View style={styles.interests}>
+                    {person.interests.slice(0, 2).map((interest) => (
+                      <View key={interest} style={styles.interest}>
+                        <Text style={styles.interestText}>{interest}</Text>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+                <TouchableOpacity
+                  onPress={(event) => {
+                    event.stopPropagation();
+                    toggleRequest(person.id);
+                  }}
+                  style={[styles.requestButton, sent && styles.requestSent]}
+                >
+                  <Ionicons name={sent ? 'checkmark' : 'person-add'} size={17} color={sent ? palette.mint : '#FFFFFF'} />
+                </TouchableOpacity>
+              </TouchableOpacity>
+            );
+          })
+        )}
+      </ScrollView>
+
+      <UserProfileModal
+        partner={selected}
+        visible={selected !== null}
+        premium={premium}
+        isFriend={selected ? approvedFriendIds.includes(selected.id) : false}
+        friendPending={selected ? (requested.includes(selected.id) || outgoingRequests.includes(selected.id)) : false}
+        onClose={() => setSelected(null)}
+        onAddFriend={async (person) => {
+          toggleRequest(person.id);
+        }}
+        onOpenChat={onOpenChat}
+        onBlock={onBlock}
+        onUpgradePremium={onUpgradePremium}
+        onCoinsSent={onCoinsSent}
+      />
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: palette.canvas }, header: { paddingHorizontal: 18, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, eyebrow: { color: palette.coral, fontSize: 9, fontWeight: '900', letterSpacing: 1.2 }, title: { color: palette.ink, fontSize: 28, fontWeight: '900', letterSpacing: -0.8 }, privatePill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, paddingVertical: 7, borderRadius: 15, backgroundColor: palette.mintSoft }, privateText: { color: '#3D7865', fontSize: 8.5, fontWeight: '900' }, search: { marginHorizontal: 18, height: 44, borderRadius: 22, paddingHorizontal: 13, marginTop: 15, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line }, searchInput: { flex: 1, color: palette.ink, fontSize: 11.5 }, filters: { flexDirection: 'row', gap: 8, paddingHorizontal: 18, marginTop: 11 }, filter: { paddingHorizontal: 15, paddingVertical: 8, borderRadius: 16, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line }, filterActive: { backgroundColor: palette.ink, borderColor: palette.ink }, filterText: { color: palette.inkSoft, fontSize: 9.5, fontWeight: '800' }, filterTextActive: { color: '#FFFFFF' },
-  grid: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 25, flexDirection: 'row', flexWrap: 'wrap', gap: 10 }, card: { width: '48.5%', height: 244, borderRadius: 22, overflow: 'hidden', backgroundColor: palette.surfaceAlt, ...shadow.card }, image: { width: '100%', height: '100%' }, overlay: { position: 'absolute', left: 0, right: 0, top: '32%', bottom: 0 }, online: { position: 'absolute', top: 9, left: 9, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(20,13,28,0.62)', paddingHorizontal: 7, paddingVertical: 4, borderRadius: 11 }, onlineDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#4BE0AD' }, onlineText: { color: '#FFFFFF', fontSize: 7.5, fontWeight: '800' }, cardInfo: { position: 'absolute', left: 11, right: 11, bottom: 12 }, nameRow: { flexDirection: 'row', alignItems: 'center', gap: 4 }, name: { color: '#FFFFFF', fontSize: 13, fontWeight: '900' }, meta: { color: 'rgba(255,255,255,0.67)', fontSize: 8, marginTop: 3 }, interests: { flexDirection: 'row', gap: 4, marginTop: 7 }, interest: { backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 7, paddingVertical: 4, borderRadius: 9 }, interestText: { color: '#FFFFFF', fontSize: 7.5, fontWeight: '800' }, requestButton: { position: 'absolute', top: 9, right: 9, width: 34, height: 34, borderRadius: 14, backgroundColor: palette.coral, alignItems: 'center', justifyContent: 'center' }, requestSent: { backgroundColor: '#FFFFFF' },
-  offlineDot: { backgroundColor: '#B8ACB5' }, previewNote: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: palette.violetSoft, borderRadius: 14, padding: 12, marginTop: 14 }, previewText: { flex: 1, color: palette.violet, fontSize: 10, lineHeight: 15, fontWeight: '700' },
-  emptyGrid: { flexGrow: 1, flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }, empty: { alignItems: 'center', maxWidth: 250 }, emptyIcon: { width: 58, height: 58, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.coralSoft }, emptyTitle: { color: palette.ink, fontSize: 17, fontWeight: '900', marginTop: 12 }, emptyText: { color: palette.inkMuted, fontSize: 10.5, lineHeight: 16, textAlign: 'center', marginTop: 5 },
-  modalShade: { flex: 1, backgroundColor: 'rgba(18,11,24,0.54)' }, sheet: { backgroundColor: palette.canvas, borderTopLeftRadius: 29, borderTopRightRadius: 29, paddingTop: 9, overflow: 'hidden' }, handle: { width: 38, height: 4, borderRadius: 2, backgroundColor: '#D8CFDA', alignSelf: 'center', marginBottom: 9 }, profileHero: { height: 285, marginHorizontal: 12, borderRadius: 23, overflow: 'hidden' }, profileImage: { width: '100%', height: '100%' }, close: { position: 'absolute', top: 12, right: 12, width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(20,13,28,0.58)', alignItems: 'center', justifyContent: 'center' }, heroInfo: { position: 'absolute', left: 16, bottom: 16 }, profileName: { color: '#FFFFFF', fontSize: 24, fontWeight: '900' }, profileMeta: { color: 'rgba(255,255,255,0.72)', fontSize: 10, marginTop: 4 }, profileContent: { paddingHorizontal: 20, paddingTop: 15 }, idLine: { flexDirection: 'row', alignItems: 'center', gap: 6 }, idText: { color: palette.violet, fontSize: 8.5, fontWeight: '900', letterSpacing: 0.5 }, about: { color: palette.inkSoft, fontSize: 11, lineHeight: 16, marginTop: 11 }, sectionLabel: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '900', letterSpacing: 1, marginTop: 15, marginBottom: 7 }, profileInterests: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' }, profileInterest: { backgroundColor: palette.violetSoft, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 14 }, profileInterestText: { color: palette.violet, fontSize: 9, fontWeight: '800' }, safetyNote: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: palette.mintSoft, borderRadius: 14, padding: 10, marginTop: 13 }, safetyText: { color: '#417764', fontSize: 9, fontWeight: '800' }, actions: { flexDirection: 'row', gap: 9, marginTop: 14 }, friendButton: { flex: 1, height: 49, borderRadius: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: palette.coralSoft, borderWidth: 1, borderColor: '#FFB3C0' }, friendButtonSent: { backgroundColor: palette.mintSoft, borderColor: '#A9DFC9' }, friendText: { color: palette.coral, fontSize: 10.5, fontWeight: '900' }, chatButton: { flex: 1, height: 49, borderRadius: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: palette.coral }, chatText: { color: '#FFFFFF', fontSize: 10.5, fontWeight: '900' },
+  screen: { flex: 1, backgroundColor: palette.canvas },
+  header: { paddingHorizontal: 18, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+  eyebrow: { color: palette.coral, fontSize: 9, fontWeight: '900', letterSpacing: 1.2 },
+  title: { color: palette.ink, fontSize: 27, fontWeight: '900', letterSpacing: -0.8 },
+  privatePill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, paddingVertical: 7, borderRadius: 15, backgroundColor: palette.mintSoft },
+  privateText: { color: '#3D7865', fontSize: 8.5, fontWeight: '900' },
+  search: { marginHorizontal: 18, height: 44, borderRadius: 22, paddingHorizontal: 13, marginTop: 12, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line },
+  searchInput: { flex: 1, color: palette.ink, fontSize: 11.5 },
+  shortcutStrip: { paddingHorizontal: 18, paddingTop: 11, gap: 8 },
+  shortcutChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, height: 34, borderRadius: 17, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line },
+  shortcutText: { color: palette.ink, fontSize: 10, fontWeight: '900' },
+  filters: { flexDirection: 'row', gap: 8, paddingHorizontal: 18, marginTop: 10 },
+  filter: { paddingHorizontal: 15, paddingVertical: 7, borderRadius: 16, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line },
+  filterActive: { backgroundColor: palette.ink, borderColor: palette.ink },
+  filterText: { color: palette.inkSoft, fontSize: 9.5, fontWeight: '800' },
+  filterTextActive: { color: '#FFFFFF' },
+  grid: { paddingHorizontal: 18, paddingTop: 12, paddingBottom: 25, flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  card: { width: '48.5%', height: 244, borderRadius: 22, overflow: 'hidden', backgroundColor: palette.surfaceAlt, ...shadow.card },
+  image: { width: '100%', height: '100%' },
+  overlay: { position: 'absolute', left: 0, right: 0, top: '32%', bottom: 0 },
+  online: { position: 'absolute', top: 9, left: 9, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(20,13,28,0.62)', paddingHorizontal: 7, paddingVertical: 4, borderRadius: 11 },
+  onlineDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#4BE0AD' },
+  offlineDot: { backgroundColor: '#B8ACB5' },
+  onlineText: { color: '#FFFFFF', fontSize: 7.5, fontWeight: '800' },
+  cardInfo: { position: 'absolute', left: 11, right: 11, bottom: 12 },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  name: { color: '#FFFFFF', fontSize: 13, fontWeight: '900' },
+  meta: { color: 'rgba(255,255,255,0.74)', fontSize: 8.5, marginTop: 3 },
+  interests: { flexDirection: 'row', gap: 4, marginTop: 7 },
+  interest: { backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 7, paddingVertical: 4, borderRadius: 9 },
+  interestText: { color: '#FFFFFF', fontSize: 7.5, fontWeight: '800' },
+  requestButton: { position: 'absolute', top: 9, right: 9, width: 34, height: 34, borderRadius: 14, backgroundColor: palette.coral, alignItems: 'center', justifyContent: 'center' },
+  requestSent: { backgroundColor: '#FFFFFF' },
+  emptyGrid: { flexGrow: 1, flexDirection: 'column', alignItems: 'center', justifyContent: 'center' },
+  empty: { alignItems: 'center', maxWidth: 250 },
+  emptyIcon: { width: 58, height: 58, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.coralSoft },
+  emptyTitle: { color: palette.ink, fontSize: 17, fontWeight: '900', marginTop: 12 },
+  emptyText: { color: palette.inkMuted, fontSize: 10.5, lineHeight: 16, textAlign: 'center', marginTop: 5 },
   back: { width: 39, height: 39, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line },
-  discoverRow: { marginHorizontal: 18, marginTop: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, discoverTitle: { color: palette.ink, fontSize: 16, fontWeight: '900', letterSpacing: -0.2 }, discoverSubtitle: { color: palette.inkMuted, fontSize: 9.5, marginTop: 3 }, countPill: { minWidth: 30, height: 30, paddingHorizontal: 8, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.coralSoft }, countText: { color: palette.coral, fontSize: 11, fontWeight: '900' },
+  discoverRow: { marginHorizontal: 18, marginTop: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  discoverTitle: { color: palette.ink, fontSize: 15.5, fontWeight: '900', letterSpacing: -0.2 },
+  discoverSubtitle: { color: palette.inkMuted, fontSize: 9, marginTop: 2 },
+  countPill: { minWidth: 30, height: 30, paddingHorizontal: 8, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.coralSoft },
+  countText: { color: palette.coral, fontSize: 11, fontWeight: '900' },
 });

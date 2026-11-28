@@ -1,196 +1,335 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Modal, StyleSheet } from 'react-native';
-import { Text, TouchableOpacity, View } from './ThemedPrimitives';
-import { Ionicons } from './ThemedPrimitives';
-import { LinearGradient } from './ThemedPrimitives';
-import { MediaStream, RTCIceCandidate, RTCPeerConnection, RTCSessionDescription, RTCView, mediaDevices, registerGlobals } from 'react-native-webrtc';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Animated, Dimensions, Modal, NativeModules, PanResponder, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons, LinearGradient, Text, TouchableOpacity, View } from './ThemedPrimitives';
 import { palette } from '../constants/theme';
 import PersonAvatar from './PersonAvatar';
 import { connectRealtime, getIceServers, sendRealtime } from '../lib/api';
+import { setSpeakerphone, startCallAudio, stopCallAudio } from '../lib/callAudio';
 import type { CallMode, CallOverlayProps } from './CallOverlay.types';
 
-registerGlobals();
+// ── Conditionally load react-native-webrtc (unavailable in Expo Go) ──
+let RTCIceCandidate: any;
+let RTCPeerConnection: any;
+let RTCSessionDescription: any;
+let RTCViewComponent: any;
+let mediaDevices: any;
+let webrtcAvailable = false;
+
+try {
+  if (NativeModules.WebRTCModule) {
+    const webrtc = require('react-native-webrtc');
+    RTCIceCandidate = webrtc.RTCIceCandidate;
+    RTCPeerConnection = webrtc.RTCPeerConnection;
+    RTCSessionDescription = webrtc.RTCSessionDescription;
+    RTCViewComponent = webrtc.RTCView;
+    mediaDevices = webrtc.mediaDevices;
+    webrtc.registerGlobals();
+    webrtcAvailable = true;
+  }
+} catch {
+  webrtcAvailable = false;
+}
 
 type CallPhase = 'idle' | 'incoming' | 'outgoing' | 'connecting' | 'connected';
 type Signal = { type: string; conversationId: string; fromUserId: string; payload?: Record<string, any> };
+type PipCorner = 'topRight' | 'topLeft' | 'bottomRight' | 'bottomLeft';
 
-export default function CallOverlay({ conversationId, currentUserId, partner, request, incoming, onClose }: CallOverlayProps) {
+const PIP_WIDTH = 118;
+const PIP_HEIGHT = 168;
+
+export default function CallOverlay({
+  conversationId,
+  currentUserId,
+  currentUserAvatar,
+  currentUserGender = 'Other',
+  partner,
+  request,
+  incoming,
+  onClose,
+}: CallOverlayProps) {
+  const insets = useSafeAreaInsets();
   const [phase, setPhase] = useState<CallPhase>('idle');
   const [mode, setMode] = useState<CallMode>('Voice');
-  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
-  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [localStream, setLocalStream] = useState<any>(null);
+  const [remoteStream, setRemoteStream] = useState<any>(null);
   const [muted, setMuted] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [facingFront, setFacingFront] = useState(true);
+  const [speakerOn, setSpeakerOn] = useState(false);
+  const [swapped, setSwapped] = useState(false);
+  const [pipCorner, setPipCorner] = useState<PipCorner>('bottomRight');
   const [elapsed, setElapsed] = useState(0);
+
   const phaseRef = useRef<CallPhase>('idle');
   const modeRef = useRef<CallMode>('Voice');
   const callIdRef = useRef<string | null>(null);
-  const peerRef = useRef<RTCPeerConnection | null>(null);
-  const localRef = useRef<MediaStream | null>(null);
-  const remoteRef = useRef<MediaStream | null>(null);
+  const peerRef = useRef<any>(null);
+  const localRef = useRef<any>(null);
+  const remoteRef = useRef<any>(null);
   const pendingCandidates = useRef<any[]>([]);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastRequestId = useRef<number | null>(null);
   const lastIncomingCallId = useRef<string | null>(null);
+  const pipDrag = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
 
-  const setCallPhase = (next: CallPhase) => { phaseRef.current = next; setPhase(next); };
-  const emit = useCallback((type: string, payload: Record<string, unknown> = {}) => {
-    if (!callIdRef.current) return;
-    sendRealtime({ type, conversationId, targetUserId: partner.id, payload: { callId: callIdRef.current, ...payload } });
-  }, [conversationId, partner.id]);
+  const setCallPhase = (next: CallPhase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  };
+
+  const emit = useCallback(
+    (type: string, payload: Record<string, unknown> = {}) => {
+      if (!callIdRef.current) return;
+      sendRealtime({
+        type,
+        conversationId,
+        targetUserId: partner.id,
+        payload: { callId: callIdRef.current, ...payload },
+      });
+    },
+    [conversationId, partner.id]
+  );
+
+  // Obtain local camera + microphone early so self-preview appears immediately like WhatsApp
+  const ensureLocalStream = useCallback(async (callMode: CallMode) => {
+    if (!webrtcAvailable) {
+      Alert.alert(
+        'Calls unavailable',
+        'Voice/video calls require the installed Android/iOS build. They are not available in Expo Go.'
+      );
+      throw new Error('WebRTC not available');
+    }
+    if (localRef.current) {
+      const hasVideo = localRef.current.getVideoTracks?.().length > 0;
+      if (callMode === 'Voice' || hasVideo) return localRef.current;
+      localRef.current.getTracks().forEach((track: any) => track.stop());
+      localRef.current = null;
+    }
+    const stream = await mediaDevices.getUserMedia({
+      audio: true,
+      video:
+        callMode === 'Video'
+          ? { facingMode: 'user', width: 1280, height: 720, frameRate: 24 }
+          : false,
+    });
+    localRef.current = stream;
+    setLocalStream(stream);
+    setCameraEnabled(true);
+    setFacingFront(true);
+    return stream;
+  }, []);
 
   const cleanup = useCallback(() => {
     if (timeoutRef.current) clearTimeout(timeoutRef.current);
     timeoutRef.current = null;
     peerRef.current?.close();
     peerRef.current = null;
-    localRef.current?.getTracks().forEach((track) => track.stop());
+    localRef.current?.getTracks().forEach((track: any) => track.stop());
     localRef.current = null;
     remoteRef.current = null;
     pendingCandidates.current = [];
     callIdRef.current = null;
+    void stopCallAudio();
     setLocalStream(null);
     setRemoteStream(null);
     setMuted(false);
     setCameraEnabled(true);
+    setFacingFront(true);
+    setSpeakerOn(false);
+    setSwapped(false);
     setElapsed(0);
     setCallPhase('idle');
     onClose();
   }, [onClose]);
 
-  const createPeer = useCallback(async (callMode: CallMode) => {
-    if (peerRef.current) return peerRef.current;
-    const stream = await mediaDevices.getUserMedia({ audio: true, video: callMode === 'Video' ? { facingMode: 'user', width: 1280, height: 720, frameRate: 24 } : false });
-    localRef.current = stream;
-    setLocalStream(stream);
-    const iceServers = await getIceServers().catch(() => [{ urls: 'stun:stun.l.google.com:19302' }]);
-    const peer = new RTCPeerConnection({ iceServers });
-    peerRef.current = peer;
-    stream.getTracks().forEach((track) => peer.addTrack(track, stream));
-    peer.onicecandidate = (event: any) => { if (event.candidate) emit('call.ice', { candidate: event.candidate.toJSON() }); };
-    peer.ontrack = (event: any) => {
-      const streamFromEvent = event.streams?.[0];
-      if (streamFromEvent) { remoteRef.current = streamFromEvent; setRemoteStream(streamFromEvent); }
-    };
-    peer.onconnectionstatechange = () => {
-      if (peer.connectionState === 'connected') setCallPhase('connected');
-      if (peer.connectionState === 'failed') {
-        Alert.alert('Call could not connect', 'The network could not establish a media path. A TURN relay may be required on this network.');
-        cleanup();
-      }
-    };
-    peer.oniceconnectionstatechange = () => {
-      if (peer.iceConnectionState === 'disconnected') {
-        timeoutRef.current = setTimeout(() => {
-          if (peerRef.current === peer && peer.iceConnectionState === 'disconnected') {
-            Alert.alert('Call connection lost', 'The other person may have lost their network connection.');
-            cleanup();
-          }
-        }, 8000);
-      } else if (peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') {
-        if (timeoutRef.current) clearTimeout(timeoutRef.current);
-        timeoutRef.current = null;
-      }
-    };
-    return peer;
-  }, [cleanup, emit]);
+  const configureAudioForCall = useCallback((callMode: CallMode) => {
+    // WhatsApp default: Video call -> Speaker ON, Audio call -> Earpiece (Speaker OFF)
+    const defaultSpeaker = callMode === 'Video';
+    setSpeakerOn(defaultSpeaker);
+    void startCallAudio(callMode, defaultSpeaker);
+  }, []);
 
-  const flushCandidates = useCallback(async (peer: RTCPeerConnection) => {
+  const createPeer = useCallback(
+    async (callMode: CallMode) => {
+      if (peerRef.current) return peerRef.current;
+      const stream = await ensureLocalStream(callMode);
+      const iceServers = await getIceServers().catch(() => [{ urls: 'stun:stun.l.google.com:19302' }]);
+      const peer = new RTCPeerConnection({ iceServers });
+      peerRef.current = peer;
+      stream.getTracks().forEach((track: any) => peer.addTrack(track, stream));
+      peer.onicecandidate = (event: any) => {
+        if (event.candidate) emit('call.ice', { candidate: event.candidate.toJSON() });
+      };
+      peer.ontrack = (event: any) => {
+        const streamFromEvent = event.streams?.[0];
+        if (streamFromEvent) {
+          remoteRef.current = streamFromEvent;
+          setRemoteStream(streamFromEvent);
+        }
+      };
+      peer.onconnectionstatechange = () => {
+        if (peer.connectionState === 'connected') setCallPhase('connected');
+        if (peer.connectionState === 'failed') {
+          Alert.alert(
+            'Call could not connect',
+            'The network could not establish a media path. A TURN relay may be required on this network.'
+          );
+          cleanup();
+        }
+      };
+      peer.oniceconnectionstatechange = () => {
+        if (peer.iceConnectionState === 'disconnected') {
+          timeoutRef.current = setTimeout(() => {
+            if (peerRef.current === peer && peer.iceConnectionState === 'disconnected') {
+              Alert.alert('Call connection lost', 'The other person may have lost their network connection.');
+              cleanup();
+            }
+          }, 8000);
+        } else if (peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') {
+          if (timeoutRef.current) clearTimeout(timeoutRef.current);
+          timeoutRef.current = null;
+        }
+      };
+      return peer;
+    },
+    [cleanup, emit, ensureLocalStream]
+  );
+
+  const flushCandidates = useCallback(async (peer: any) => {
     const queued = pendingCandidates.current.splice(0);
     for (const candidate of queued) await peer.addIceCandidate(new RTCIceCandidate(candidate));
   }, []);
 
-  const finishRemoteCall = useCallback((signal: Signal) => {
-    if (signal.payload?.callId !== callIdRef.current) return;
-    if (signal.type === 'call.declined') Alert.alert('Call declined', `${partner.name} declined the call.`);
-    if (signal.type === 'call.busy') Alert.alert('Busy', `${partner.name} is already on another call.`);
-    cleanup();
-  }, [cleanup, partner.name]);
+  const finishRemoteCall = useCallback(
+    (signal: Signal) => {
+      if (signal.payload?.callId !== callIdRef.current) return;
+      if (signal.type === 'call.declined') Alert.alert('Call declined', `${partner.name} declined the call.`);
+      if (signal.type === 'call.busy') Alert.alert('Busy', `${partner.name} is already on another call.`);
+      cleanup();
+    },
+    [cleanup, partner.name]
+  );
 
-  const handleSignal = useCallback(async (signal: Signal) => {
-    if (signal.conversationId !== conversationId || signal.fromUserId !== partner.id) return;
-    const payload = signal.payload ?? {};
-    if (signal.type === 'call.invite') {
-      if (phaseRef.current !== 'idle') {
-        sendRealtime({ type: 'call.busy', conversationId, targetUserId: partner.id, payload: { callId: payload.callId } });
+  const handleSignal = useCallback(
+    async (signal: Signal) => {
+      if (signal.conversationId !== conversationId || signal.fromUserId !== partner.id) return;
+      const payload = signal.payload ?? {};
+      if (signal.type === 'call.invite') {
+        if (phaseRef.current !== 'idle') {
+          sendRealtime({ type: 'call.busy', conversationId, targetUserId: partner.id, payload: { callId: payload.callId } });
+          return;
+        }
+        callIdRef.current = String(payload.callId ?? '');
+        const incomingMode: CallMode = payload.mode === 'Video' ? 'Video' : 'Voice';
+        modeRef.current = incomingMode;
+        setMode(incomingMode);
+        setCallPhase('incoming');
+        configureAudioForCall(incomingMode);
+        // Start self-camera preview immediately for incoming video call like WhatsApp
+        if (incomingMode === 'Video' && webrtcAvailable) {
+          void ensureLocalStream('Video').catch(() => {});
+        }
         return;
       }
-      callIdRef.current = String(payload.callId ?? '');
-      modeRef.current = payload.mode === 'Video' ? 'Video' : 'Voice';
-      setMode(modeRef.current);
-      setCallPhase('incoming');
-      return;
-    }
-    if (payload.callId !== callIdRef.current) return;
-    if (signal.type === 'call.accepted' && phaseRef.current === 'outgoing') {
-      try {
-        setCallPhase('connecting');
-        const peer = await createPeer(modeRef.current);
-        const offer = await peer.createOffer();
-        await peer.setLocalDescription(offer);
-        emit('call.offer', { description: peer.localDescription?.toJSON() ?? offer });
-      } catch (error) {
-        Alert.alert('Call could not start', error instanceof Error ? error.message : 'Please check microphone and camera permissions.');
-        emit('call.end');
-        cleanup();
+      if (payload.callId !== callIdRef.current) return;
+      if (signal.type === 'call.accepted' && phaseRef.current === 'outgoing') {
+        try {
+          setCallPhase('connecting');
+          const peer = await createPeer(modeRef.current);
+          const offer = await peer.createOffer();
+          await peer.setLocalDescription(offer);
+          emit('call.offer', { description: peer.localDescription?.toJSON() ?? offer });
+        } catch (error) {
+          Alert.alert(
+            'Call could not start',
+            error instanceof Error ? error.message : 'Please check microphone and camera permissions.'
+          );
+          emit('call.end');
+          cleanup();
+        }
+        return;
       }
-      return;
-    }
-    if (signal.type === 'call.offer') {
-      try {
-        const peer = peerRef.current ?? await createPeer(modeRef.current);
-        await peer.setRemoteDescription(new RTCSessionDescription(payload.description));
-        await flushCandidates(peer);
-        const answer = await peer.createAnswer();
-        await peer.setLocalDescription(answer);
-        emit('call.answer', { description: peer.localDescription?.toJSON() ?? answer });
-        setCallPhase('connecting');
-      } catch (error) {
-        Alert.alert('Call could not connect', error instanceof Error ? error.message : 'Please try again.');
-        emit('call.end');
-        cleanup();
+      if (signal.type === 'call.offer') {
+        try {
+          const peer = peerRef.current ?? (await createPeer(modeRef.current));
+          await peer.setRemoteDescription(new RTCSessionDescription(payload.description));
+          await flushCandidates(peer);
+          const answer = await peer.createAnswer();
+          await peer.setLocalDescription(answer);
+          emit('call.answer', { description: peer.localDescription?.toJSON() ?? answer });
+          setCallPhase('connecting');
+        } catch (error) {
+          Alert.alert('Call could not connect', error instanceof Error ? error.message : 'Please try again.');
+          emit('call.end');
+          cleanup();
+        }
+        return;
       }
-      return;
-    }
-    if (signal.type === 'call.answer') {
-      const peer = peerRef.current;
-      if (!peer) return;
-      try {
-        await peer.setRemoteDescription(new RTCSessionDescription(payload.description));
-        await flushCandidates(peer);
-      } catch {
-        emit('call.end');
-        cleanup();
+      if (signal.type === 'call.answer') {
+        const peer = peerRef.current;
+        if (!peer) return;
+        try {
+          await peer.setRemoteDescription(new RTCSessionDescription(payload.description));
+          await flushCandidates(peer);
+        } catch {
+          emit('call.end');
+          cleanup();
+        }
+        return;
       }
-      return;
-    }
-    if (signal.type === 'call.ice' && payload.candidate) {
-      const peer = peerRef.current;
-      if (!peer || !peer.remoteDescription) pendingCandidates.current.push(payload.candidate);
-      else { try { await peer.addIceCandidate(new RTCIceCandidate(payload.candidate)); } catch { /* ignore stale ICE after a call reset */ } }
-      return;
-    }
-    if (signal.type === 'call.end' || signal.type === 'call.declined' || signal.type === 'call.busy') finishRemoteCall(signal);
-  }, [conversationId, createPeer, emit, finishRemoteCall, flushCandidates, partner.id]);
+      if (signal.type === 'call.ice' && payload.candidate) {
+        const peer = peerRef.current;
+        if (!peer || !peer.remoteDescription) pendingCandidates.current.push(payload.candidate);
+        else {
+          try {
+            await peer.addIceCandidate(new RTCIceCandidate(payload.candidate));
+          } catch {
+            /* ignore stale ICE after a call reset */
+          }
+        }
+        return;
+      }
+      if (signal.type === 'call.end' || signal.type === 'call.declined' || signal.type === 'call.busy') {
+        finishRemoteCall(signal);
+      }
+    },
+    [cleanup, configureAudioForCall, conversationId, createPeer, emit, ensureLocalStream, finishRemoteCall, flushCandidates, partner.id]
+  );
 
   useEffect(() => connectRealtime((event) => { void handleSignal(event as Signal); }), [handleSignal]);
 
-  const startCall = useCallback((callMode: CallMode) => {
-    if (phaseRef.current !== 'idle') return;
-    const callId = `${currentUserId}-${Date.now()}`;
-    callIdRef.current = callId;
-    modeRef.current = callMode;
-    setMode(callMode);
-    setCallPhase('outgoing');
-    sendRealtime({ type: 'call.invite', conversationId, targetUserId: partner.id, payload: { callId, mode: callMode } });
-    timeoutRef.current = setTimeout(() => {
-      if (callIdRef.current === callId && phaseRef.current === 'outgoing') {
-        emit('call.end');
-        Alert.alert('No answer', `${partner.name} did not answer the call.`);
-        cleanup();
+  const startCall = useCallback(
+    (callMode: CallMode) => {
+      if (phaseRef.current !== 'idle') return;
+      if (!webrtcAvailable) {
+        Alert.alert(
+          'Calls unavailable',
+          'Voice/video calls require the installed Android/iOS build. They are not available in Expo Go.'
+        );
+        return;
       }
-    }, 35_000);
-  }, [cleanup, conversationId, currentUserId, emit, partner.id, partner.name]);
+      const callId = `${currentUserId}-${Date.now()}`;
+      callIdRef.current = callId;
+      modeRef.current = callMode;
+      setMode(callMode);
+      setCallPhase('outgoing');
+      configureAudioForCall(callMode);
+      // Immediately start local camera for Video calls so user sees themselves while calling (WhatsApp style)
+      if (callMode === 'Video') {
+        void ensureLocalStream('Video').catch(() => {});
+      }
+      sendRealtime({ type: 'call.invite', conversationId, targetUserId: partner.id, payload: { callId, mode: callMode } });
+      timeoutRef.current = setTimeout(() => {
+        if (callIdRef.current === callId && phaseRef.current === 'outgoing') {
+          emit('call.end');
+          Alert.alert('No answer', `${partner.name} did not answer the call.`);
+          cleanup();
+        }
+      }, 35_000);
+    },
+    [cleanup, configureAudioForCall, conversationId, currentUserId, emit, ensureLocalStream, partner.id, partner.name]
+  );
 
   useEffect(() => {
     if (!request || lastRequestId.current === request.id) return;
@@ -205,7 +344,11 @@ export default function CallOverlay({ conversationId, currentUserId, partner, re
     modeRef.current = incoming.mode;
     setMode(incoming.mode);
     setCallPhase('incoming');
-  }, [incoming]);
+    configureAudioForCall(incoming.mode);
+    if (incoming.mode === 'Video' && webrtcAvailable) {
+      void ensureLocalStream('Video').catch(() => {});
+    }
+  }, [configureAudioForCall, ensureLocalStream, incoming]);
 
   const accept = useCallback(async () => {
     try {
@@ -213,14 +356,24 @@ export default function CallOverlay({ conversationId, currentUserId, partner, re
       await createPeer(modeRef.current);
       emit('call.accepted');
     } catch (error) {
-      Alert.alert('Permission needed', error instanceof Error ? error.message : 'Allow Bloom to use your microphone and camera to take calls.');
+      Alert.alert(
+        'Permission needed',
+        error instanceof Error ? error.message : 'Allow Bloom to use your microphone and camera to take calls.'
+      );
       emit('call.declined');
       cleanup();
     }
   }, [cleanup, createPeer, emit]);
 
-  const decline = useCallback(() => { emit('call.declined'); cleanup(); }, [cleanup, emit]);
-  const hangup = useCallback(() => { emit('call.end'); cleanup(); }, [cleanup, emit]);
+  const decline = useCallback(() => {
+    emit('call.declined');
+    cleanup();
+  }, [cleanup, emit]);
+
+  const hangup = useCallback(() => {
+    emit('call.end');
+    cleanup();
+  }, [cleanup, emit]);
 
   useEffect(() => {
     if (phase !== 'connected') return;
@@ -228,77 +381,413 @@ export default function CallOverlay({ conversationId, currentUserId, partner, re
     return () => clearInterval(timer);
   }, [phase]);
 
-  useEffect(() => () => {
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    peerRef.current?.close();
-    localRef.current?.getTracks().forEach((track) => track.stop());
-  }, []);
+  useEffect(
+    () => () => {
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+      peerRef.current?.close();
+      localRef.current?.getTracks().forEach((track: any) => track.stop());
+      void stopCallAudio();
+    },
+    []
+  );
 
   const toggleMute = () => {
     const next = !muted;
-    localRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
+    localRef.current?.getAudioTracks().forEach((track: any) => {
+      track.enabled = !next;
+    });
     setMuted(next);
   };
+
+  const toggleSpeaker = () => {
+    const next = !speakerOn;
+    setSpeakerOn(next);
+    void setSpeakerphone(next);
+  };
+
   const toggleCamera = () => {
     const next = !cameraEnabled;
-    localRef.current?.getVideoTracks().forEach((track) => { track.enabled = next; });
+    localRef.current?.getVideoTracks().forEach((track: any) => {
+      track.enabled = next;
+    });
     setCameraEnabled(next);
   };
+
   const flipCamera = () => {
     const track = localRef.current?.getVideoTracks()[0] as unknown as { _switchCamera?: () => void } | undefined;
-    track?._switchCamera?.();
+    if (track?._switchCamera) {
+      track._switchCamera();
+      setFacingFront((prev) => !prev);
+    }
   };
+
+  // Draggable WhatsApp-style Picture-in-Picture corner snap
+  const pipPanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_evt, gesture) => Math.abs(gesture.dx) > 6 || Math.abs(gesture.dy) > 6,
+        onPanResponderMove: Animated.event([null, { dx: pipDrag.x, dy: pipDrag.y }], { useNativeDriver: false }),
+        onPanResponderRelease: (evt) => {
+          const { width, height } = Dimensions.get('window');
+          const x = evt.nativeEvent.pageX;
+          const y = evt.nativeEvent.pageY;
+          const nextCorner: PipCorner =
+            y < height / 2
+              ? x < width / 2
+                ? 'topLeft'
+                : 'topRight'
+              : x < width / 2
+                ? 'bottomLeft'
+                : 'bottomRight';
+          setPipCorner(nextCorner);
+          Animated.spring(pipDrag, { toValue: { x: 0, y: 0 }, useNativeDriver: false, bounciness: 6 }).start();
+        },
+      }),
+    [pipDrag]
+  );
+
   const timeLabel = `${Math.floor(elapsed / 60).toString().padStart(2, '0')}:${(elapsed % 60).toString().padStart(2, '0')}`;
   const visible = phase !== 'idle';
-  const title = phase === 'incoming' ? `${partner.name} is calling` : phase === 'outgoing' ? `Calling ${partner.name}…` : phase === 'connected' ? timeLabel : 'Connecting…';
+  const title =
+    phase === 'incoming'
+      ? `Incoming ${mode.toLowerCase()} call…`
+      : phase === 'outgoing'
+        ? 'Ringing…'
+        : phase === 'connected'
+          ? timeLabel
+          : 'Connecting…';
 
-  return <Modal visible={visible} animationType="slide" onRequestClose={hangup}>
-    <View style={styles.screen}>
-      {mode === 'Video' && remoteStream ? <RTCView streamURL={remoteStream.toURL()} objectFit="cover" style={styles.remoteVideo} /> : <LinearGradient colors={['#260B17', '#711936']} style={styles.voiceStage}>
-        <PersonAvatar avatar={partner.avatar} gender={partner.gender} style={styles.avatar} />
-        <Text style={styles.partnerName}>{partner.name}</Text>
-        <Text style={styles.status}>{title}</Text>
-      </LinearGradient>}
-      {mode === 'Video' && !remoteStream && <View pointerEvents="none" style={styles.waitingVideo}><PersonAvatar avatar={partner.avatar} gender={partner.gender} style={styles.avatar} /><Text style={styles.partnerName}>{partner.name}</Text><Text style={styles.status}>{title}</Text></View>}
-      {mode === 'Video' && localStream && <RTCView streamURL={localStream.toURL()} objectFit="cover" mirror style={styles.localVideo} />}
-      <View style={styles.callHeader}><View style={styles.securePill}><Ionicons name="lock-closed" size={13} color={palette.mint} /><Text style={styles.secureText}>Private {mode.toLowerCase()} call</Text></View><TouchableOpacity accessibilityLabel="End call" onPress={hangup} style={styles.close}><Ionicons name="close" size={23} color="#FFFFFF" /></TouchableOpacity></View>
-      {phase === 'incoming' ? <View style={styles.incomingActions}><TouchableOpacity onPress={decline} style={[styles.actionButton, styles.decline]}><Ionicons name="close" size={25} color="#FFFFFF" /><Text style={styles.actionLabel}>Decline</Text></TouchableOpacity><TouchableOpacity onPress={() => { void accept(); }} style={[styles.actionButton, styles.accept]}><Ionicons name={mode === 'Video' ? 'videocam' : 'call'} size={25} color="#FFFFFF" /><Text style={styles.actionLabel}>Answer</Text></TouchableOpacity></View> : phase === 'outgoing' || phase === 'connecting' ? <View style={styles.ringingActions}><Text style={styles.ringingText}>{title}</Text><TouchableOpacity onPress={hangup} style={[styles.hangup, styles.hangupWide]}><Ionicons name="call" size={25} color="#FFFFFF" /></TouchableOpacity></View> : <View style={styles.controls}>
-        <TouchableOpacity onPress={toggleMute} style={styles.control}><View style={[styles.controlCircle, muted && styles.controlOff]}><Ionicons name={muted ? 'mic-off' : 'mic'} size={22} color="#FFFFFF" /></View><Text style={styles.controlText}>{muted ? 'Unmute' : 'Mute'}</Text></TouchableOpacity>
-        {mode === 'Video' && <>
-          <TouchableOpacity onPress={toggleCamera} style={styles.control}><View style={[styles.controlCircle, !cameraEnabled && styles.controlOff]}><Ionicons name={cameraEnabled ? 'videocam' : 'videocam-off'} size={22} color="#FFFFFF" /></View><Text style={styles.controlText}>{cameraEnabled ? 'Camera' : 'Camera off'}</Text></TouchableOpacity>
-          <TouchableOpacity onPress={flipCamera} style={styles.control}><View style={styles.controlCircle}><Ionicons name="camera-reverse" size={22} color="#FFFFFF" /></View><Text style={styles.controlText}>Flip</Text></TouchableOpacity>
-        </>}
-        <TouchableOpacity onPress={hangup} style={styles.control}><View style={[styles.controlCircle, styles.hangup]}><Ionicons name="call" size={23} color="#FFFFFF" /></View><Text style={styles.controlText}>End</Text></TouchableOpacity>
-      </View>}
-    </View>
-  </Modal>;
+  const RTCView = RTCViewComponent;
+  const isVideo = mode === 'Video';
+  const localUrl = localStream ? (localStream as any).toURL?.() : null;
+  const remoteUrl = remoteStream ? (remoteStream as any).toURL?.() : null;
+
+  // WhatsApp-style Video Layout Logic:
+  // - Before remoteStream arrives: show local camera full-screen (zOrder=0) with ringing overlay
+  // - Once remoteStream arrives: show remote full-screen (zOrder=0) + self camera in floating PiP (zOrder=1)
+  // - Tapping the PiP swaps Main ↔ PiP!
+  const hasBothStreams = isVideo && Boolean(remoteUrl);
+  const mainShowsLocal = isVideo && (!hasBothStreams || swapped);
+  const mainStreamUrl = mainShowsLocal ? localUrl : remoteUrl;
+  const mainMirror = mainShowsLocal ? facingFront : false;
+  const mainCameraOff = mainShowsLocal && !cameraEnabled;
+
+  const pipShowsLocal = !swapped;
+  const pipStreamUrl = pipShowsLocal ? localUrl : remoteUrl;
+  const pipMirror = pipShowsLocal ? facingFront : false;
+  const pipCameraOff = pipShowsLocal && !cameraEnabled;
+
+  const pipPositionStyle =
+    pipCorner === 'topLeft'
+      ? { top: insets.top + 82, left: 16 }
+      : pipCorner === 'topRight'
+        ? { top: insets.top + 82, right: 16 }
+        : pipCorner === 'bottomLeft'
+          ? { bottom: insets.bottom + 122, left: 16 }
+          : { bottom: insets.bottom + 122, right: 16 };
+
+  return (
+    <Modal visible={visible} animationType="slide" statusBarTranslucent onRequestClose={hangup}>
+      <View style={styles.screen}>
+        {/* ── BACKGROUND FULL-SCREEN STAGE (zOrder = 0) ── */}
+        {isVideo && mainStreamUrl && !mainCameraOff && RTCView ? (
+          <RTCView
+            streamURL={mainStreamUrl}
+            objectFit="cover"
+            mirror={mainMirror}
+            zOrder={0}
+            style={styles.fullVideo}
+          />
+        ) : (
+          <LinearGradient colors={isVideo ? ['#1B0B15', '#3D1227', '#190A13'] : ['#1E0914', '#5A1632', '#260A16']} style={styles.voiceStage}>
+            <View style={styles.avatarRingOuter}>
+              <View style={styles.avatarRingInner}>
+                <PersonAvatar
+                  avatar={mainShowsLocal ? currentUserAvatar : partner.avatar}
+                  gender={mainShowsLocal ? currentUserGender : partner.gender}
+                  style={styles.avatar}
+                />
+              </View>
+            </View>
+            <Text style={styles.partnerName}>{mainShowsLocal ? 'You (Camera off)' : partner.name}</Text>
+            <Text style={styles.status}>{title}</Text>
+            {!isVideo && (
+              <View style={styles.routeBadge}>
+                <Ionicons name={speakerOn ? 'volume-high' : 'ear-outline'} size={13} color="#73DDBB" />
+                <Text style={styles.routeBadgeText}>{speakerOn ? 'Speakerphone ON' : 'Phone Earpiece'}</Text>
+              </View>
+            )}
+          </LinearGradient>
+        )}
+
+        {/* Ringing / Connecting Overlay over self-camera preview (WhatsApp style) */}
+        {isVideo && !hasBothStreams && (
+          <LinearGradient
+            pointerEvents="none"
+            colors={['rgba(18,6,14,0.72)', 'rgba(18,6,14,0.22)', 'rgba(18,6,14,0.78)']}
+            style={styles.waitingVideo}
+          >
+            <PersonAvatar avatar={partner.avatar} gender={partner.gender} style={styles.waitingAvatar} />
+            <Text style={styles.partnerName}>{partner.name}</Text>
+            <Text style={styles.status}>{title}</Text>
+          </LinearGradient>
+        )}
+
+        {/* ── TOP HEADER ── */}
+        <View style={[styles.callHeader, { paddingTop: Math.max(insets.top + 12, 46) }]}>
+          <View style={styles.headerLeft}>
+            <View style={styles.securePill}>
+              <Ionicons name="lock-closed" size={12} color="#73DDBB" />
+              <Text style={styles.secureText}>End-to-end private {mode.toLowerCase()} call</Text>
+            </View>
+            {isVideo && hasBothStreams && (
+              <View style={styles.timerRow}>
+                <Text style={styles.headerPartner}>{partner.name}</Text>
+                <Text style={styles.headerDot}>•</Text>
+                <Text style={styles.headerTimer}>{title}</Text>
+              </View>
+            )}
+          </View>
+          {isVideo && (
+            <TouchableOpacity accessibilityLabel="Switch camera" onPress={flipCamera} style={styles.headerCircle}>
+              <Ionicons name="camera-reverse-outline" size={21} color="#FFFFFF" />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {/* ── FLOATING WHATSAPP-STYLE PICTURE-IN-PICTURE SELF CAMERA (zOrder = 1) ── */}
+        {hasBothStreams && (
+          <Animated.View
+            {...pipPanResponder.panHandlers}
+            style={[
+              styles.pipContainer,
+              pipPositionStyle,
+              { transform: [{ translateX: pipDrag.x }, { translateY: pipDrag.y }] },
+            ]}
+          >
+            <TouchableOpacity
+              activeOpacity={0.92}
+              accessibilityLabel="Tap to swap camera views"
+              onPress={() => setSwapped((prev) => !prev)}
+              style={styles.pipInner}
+            >
+              {pipStreamUrl && !pipCameraOff && RTCView ? (
+                <RTCView
+                  streamURL={pipStreamUrl}
+                  objectFit="cover"
+                  mirror={pipMirror}
+                  zOrder={1}
+                  style={styles.pipVideo}
+                />
+              ) : (
+                <View style={styles.pipAvatarFallback}>
+                  <PersonAvatar
+                    avatar={pipShowsLocal ? currentUserAvatar : partner.avatar}
+                    gender={pipShowsLocal ? currentUserGender : partner.gender}
+                    style={styles.pipFallbackImg}
+                  />
+                  <View style={styles.pipCamOffPill}>
+                    <Ionicons name="videocam-off" size={12} color="#FFFFFF" />
+                  </View>
+                </View>
+              )}
+              <View pointerEvents="none" style={styles.pipLabelPill}>
+                <Text style={styles.pipLabelText}>{pipShowsLocal ? 'You' : partner.name}</Text>
+              </View>
+            </TouchableOpacity>
+          </Animated.View>
+        )}
+
+        {/* ── BOTTOM WHATSAPP-STYLE CALL CONTROLS ── */}
+        <View style={[styles.bottomArea, { paddingBottom: Math.max(insets.bottom + 14, 28) }]}>
+          {phase === 'incoming' ? (
+            <View style={styles.incomingActions}>
+              <TouchableOpacity onPress={decline} style={styles.incomingCol}>
+                <View style={[styles.actionButton, styles.decline]}>
+                  <Ionicons name="call" size={27} color="#FFFFFF" style={{ transform: [{ rotate: '135deg' }] }} />
+                </View>
+                <Text style={styles.actionLabel}>Decline</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => { void accept(); }} style={styles.incomingCol}>
+                <View style={[styles.actionButton, styles.accept]}>
+                  <Ionicons name={isVideo ? 'videocam' : 'call'} size={27} color="#FFFFFF" />
+                </View>
+                <Text style={styles.actionLabel}>Answer</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <View style={styles.whatsappDock}>
+              {/* Speaker Button — Available on BOTH Audio & Video Calls */}
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={speakerOn ? 'Turn speaker off' : 'Turn speaker on'}
+                accessibilityState={{ selected: speakerOn }}
+                onPress={toggleSpeaker}
+                style={styles.control}
+              >
+                <View style={[styles.controlCircle, speakerOn && styles.controlActiveWhite]}>
+                  <Ionicons
+                    name={speakerOn ? 'volume-high' : 'volume-medium-outline'}
+                    size={22}
+                    color={speakerOn ? '#170A13' : '#FFFFFF'}
+                  />
+                </View>
+                <Text style={styles.controlText}>{speakerOn ? 'Speaker' : 'Earpiece'}</Text>
+              </TouchableOpacity>
+
+              {/* Video-only buttons: Camera On/Off + Flip Camera */}
+              {isVideo && (
+                <>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+                    onPress={toggleCamera}
+                    style={styles.control}
+                  >
+                    <View style={[styles.controlCircle, !cameraEnabled && styles.controlActiveWhite]}>
+                      <Ionicons
+                        name={cameraEnabled ? 'videocam' : 'videocam-off'}
+                        size={22}
+                        color={!cameraEnabled ? '#170A13' : '#FFFFFF'}
+                      />
+                    </View>
+                    <Text style={styles.controlText}>{cameraEnabled ? 'Video' : 'Cam off'}</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Flip camera"
+                    onPress={flipCamera}
+                    style={styles.control}
+                  >
+                    <View style={styles.controlCircle}>
+                      <Ionicons name="camera-reverse" size={22} color="#FFFFFF" />
+                    </View>
+                    <Text style={styles.controlText}>Flip</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+
+              {/* Mute Button */}
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={muted ? 'Unmute microphone' : 'Mute microphone'}
+                accessibilityState={{ selected: muted }}
+                onPress={toggleMute}
+                style={styles.control}
+              >
+                <View style={[styles.controlCircle, muted && styles.controlActiveWhite]}>
+                  <Ionicons
+                    name={muted ? 'mic-off' : 'mic'}
+                    size={22}
+                    color={muted ? '#170A13' : '#FFFFFF'}
+                  />
+                </View>
+                <Text style={styles.controlText}>{muted ? 'Unmute' : 'Mute'}</Text>
+              </TouchableOpacity>
+
+              {/* Red Hangup Button */}
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="End call"
+                onPress={hangup}
+                style={styles.control}
+              >
+                <View style={[styles.controlCircle, styles.hangup]}>
+                  <Ionicons name="call" size={23} color="#FFFFFF" style={{ transform: [{ rotate: '135deg' }] }} />
+                </View>
+                <Text style={styles.controlText}>End</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
+      </View>
+    </Modal>
+  );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#170A13', justifyContent: 'space-between' },
-  remoteVideo: { ...StyleSheet.absoluteFill },
-  voiceStage: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
-  waitingVideo: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(35,8,20,0.65)' },
-  localVideo: { position: 'absolute', top: 100, right: 16, width: 115, height: 160, borderRadius: 16, overflow: 'hidden' },
-  avatar: { width: 146, height: 146, borderRadius: 52, borderWidth: 3, borderColor: 'rgba(255,255,255,0.8)' },
-  partnerName: { color: '#FFFFFF', fontSize: 25, fontWeight: '900', marginTop: 18 },
-  status: { color: '#E9DCE4', fontSize: 14, marginTop: 7 },
-  callHeader: { paddingTop: 54, paddingHorizontal: 20, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  securePill: { flexDirection: 'row', gap: 6, alignItems: 'center', backgroundColor: 'rgba(20,12,22,0.55)', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18 },
-  secureText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
-  close: { width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(20,12,22,0.6)', alignItems: 'center', justifyContent: 'center' },
-  controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 22, paddingBottom: 52, paddingTop: 16, backgroundColor: 'rgba(18,8,15,0.75)' },
-  control: { alignItems: 'center', gap: 6 },
-  controlCircle: { width: 55, height: 55, borderRadius: 28, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center' },
-  controlOff: { backgroundColor: '#756A72' },
+  screen: { flex: 1, backgroundColor: '#13070F', justifyContent: 'space-between' },
+  fullVideo: { ...(StyleSheet.absoluteFill as object) },
+  voiceStage: { ...(StyleSheet.absoluteFill as object), alignItems: 'center', justifyContent: 'center', paddingBottom: 70 },
+  avatarRingOuter: { width: 192, height: 192, borderRadius: 96, backgroundColor: 'rgba(255,255,255,0.06)', alignItems: 'center', justifyContent: 'center' },
+  avatarRingInner: { width: 158, height: 158, borderRadius: 79, backgroundColor: 'rgba(255,255,255,0.11)', alignItems: 'center', justifyContent: 'center' },
+  avatar: { width: 136, height: 136, borderRadius: 68, borderWidth: 3, borderColor: 'rgba(255,255,255,0.85)' },
+  waitingVideo: { ...(StyleSheet.absoluteFill as object), alignItems: 'center', justifyContent: 'center', paddingBottom: 90 },
+  waitingAvatar: { width: 112, height: 112, borderRadius: 56, borderWidth: 3, borderColor: 'rgba(255,255,255,0.85)' },
+  partnerName: { color: '#FFFFFF', fontSize: 25, fontWeight: '900', marginTop: 16, textShadowColor: 'rgba(0,0,0,0.45)', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 4 },
+  status: { color: 'rgba(255,255,255,0.84)', fontSize: 14, fontWeight: '700', marginTop: 6 },
+  routeBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 16, backgroundColor: 'rgba(20,10,18,0.55)', paddingHorizontal: 13, paddingVertical: 7, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+  routeBadgeText: { color: '#E8F7F1', fontSize: 11, fontWeight: '800' },
+
+  callHeader: { paddingHorizontal: 18, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', zIndex: 10 },
+  headerLeft: { flex: 1, alignItems: 'flex-start', gap: 6 },
+  securePill: { flexDirection: 'row', gap: 6, alignItems: 'center', backgroundColor: 'rgba(18,8,15,0.62)', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16 },
+  secureText: { color: '#FFFFFF', fontSize: 10.5, fontWeight: '800' },
+  timerRow: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(18,8,15,0.55)', paddingHorizontal: 12, paddingVertical: 5, borderRadius: 14 },
+  headerPartner: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '900' },
+  headerDot: { color: 'rgba(255,255,255,0.6)', fontSize: 12 },
+  headerTimer: { color: '#73DDBB', fontSize: 12, fontWeight: '800' },
+  headerCircle: { width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(18,8,15,0.62)', alignItems: 'center', justifyContent: 'center' },
+
+  // WhatsApp-style floating Picture-in-Picture self-camera card
+  pipContainer: {
+    position: 'absolute',
+    width: PIP_WIDTH,
+    height: PIP_HEIGHT,
+    borderRadius: 18,
+    zIndex: 20,
+    elevation: 10,
+    shadowColor: '#000000',
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  pipInner: {
+    flex: 1,
+    borderRadius: 18,
+    overflow: 'hidden',
+    backgroundColor: '#25101D',
+    borderWidth: 2,
+    borderColor: 'rgba(255,255,255,0.88)',
+  },
+  pipVideo: { width: '100%', height: '100%' },
+  pipAvatarFallback: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#2B1121' },
+  pipFallbackImg: { width: 62, height: 62, borderRadius: 31, borderWidth: 2, borderColor: 'rgba(255,255,255,0.6)' },
+  pipCamOffPill: { position: 'absolute', top: 8, right: 8, width: 22, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center' },
+  pipLabelPill: { position: 'absolute', bottom: 7, left: 7, backgroundColor: 'rgba(15,6,12,0.68)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
+  pipLabelText: { color: '#FFFFFF', fontSize: 9.5, fontWeight: '900' },
+
+  bottomArea: { paddingHorizontal: 16, zIndex: 15 },
+  whatsappDock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-evenly',
+    backgroundColor: 'rgba(22, 10, 18, 0.86)',
+    borderRadius: 32,
+    paddingVertical: 14,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  control: { alignItems: 'center', gap: 6, minWidth: 56 },
+  controlCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  controlActiveWhite: { backgroundColor: '#FFFFFF' },
   controlText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700' },
-  incomingActions: { flexDirection: 'row', justifyContent: 'space-evenly', paddingBottom: 70 },
-  actionButton: { width: 76, height: 76, borderRadius: 38, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  decline: { backgroundColor: '#C13D54' },
-  accept: { backgroundColor: '#1FAD80' },
-  actionLabel: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
-  ringingActions: { alignItems: 'center', gap: 24, paddingBottom: 70 },
-  ringingText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
-  hangup: { backgroundColor: palette.danger },
-  hangupWide: { width: 65, height: 65, borderRadius: 33, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '135deg' }] },
+  hangup: { backgroundColor: '#E53935' },
+
+  incomingActions: { flexDirection: 'row', justifyContent: 'space-evenly', paddingBottom: 24 },
+  incomingCol: { alignItems: 'center', gap: 8 },
+  actionButton: { width: 70, height: 70, borderRadius: 35, alignItems: 'center', justifyContent: 'center' },
+  decline: { backgroundColor: '#E53935' },
+  accept: { backgroundColor: '#25D366' },
+  actionLabel: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
 });

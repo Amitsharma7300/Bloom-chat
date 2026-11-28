@@ -3,12 +3,23 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { authenticate, type AuthenticatedRequest } from './auth.js';
 import { CHAT_LIFETIME_MS, db, id, now, tokenHash } from './database.js';
-import { isPremium, privateUser, publicUser, type UserRow } from './domain.js';
-import { createMessage, expireChats, isMatching, isUserOnline, leaveMatchQueue, matchingConversation, publishToUser, queueMatch, releaseMatch, reserveMatch, waitingUsers } from './realtime.js';
+import { createNotification, isApprovedCreator, isPremium, privateUser, publicUser, resolveCountryMeta, type UserRow } from './domain.js';
+import { callUnlockStatus, createMessage, expireChats, isMatching, isUserOnline, leaveMatchQueue, matchingConversation, publishToUser, queueMatch, releaseMatch, reserveMatch, waitingUsers } from './realtime.js';
 import { adAccessForMatch, advertisingApi, clearAdStateOnPremium, recordCompletedConversation } from './advertising.js';
-import { coinBillingApi, creatorApi } from './creator.js';
+import { coinBillingApi, coinsApi, creatorApi } from './creator.js';
 
 export const api = Router();
+
+const REPORT_CATEGORIES = [
+  'Sexual Harassment',
+  'Pretending to Be Someone Else (Impersonation)',
+  'Underage User / Age Violation',
+  'Fake Profile',
+  'Inappropriate or Offensive Content',
+  'Bullying or Harassment',
+  'Spam or Scam',
+  'Other',
+] as const;
 
 const sessionSchema = z.object({
   termsAccepted: z.literal(true),
@@ -56,6 +67,10 @@ function serializeMessage(row: Record<string, unknown>) {
   return { id: row.id, conversationId: row.conversation_id, senderId: row.sender_id, type: row.type, text: row.text, metadata: JSON.parse(String(row.metadata)), oneView: Boolean(row.one_view), viewedAt: row.viewed_at, createdAt: row.created_at };
 }
 
+function isBlockedBetween(userA: string, userB: string) {
+  return Boolean(db.prepare('SELECT 1 FROM blocks WHERE (user_id=? AND blocked_id=?) OR (user_id=? AND blocked_id=?)').get(userA, userB, userB, userA));
+}
+
 api.post('/sessions', (request, response) => {
   const body = parse(sessionSchema, request.body, response);
   if (!body) return;
@@ -99,6 +114,7 @@ api.use(authenticate);
 api.use((_request, _response, next) => { expireChats(); next(); });
 api.use('/ads', advertisingApi);
 api.use('/creator', creatorApi);
+api.use('/coins', coinsApi);
 
 api.get('/me', (request, response) => response.json({ user: privateUser(auth(request)) }));
 api.patch('/me/preferences', (request, response) => {
@@ -106,6 +122,35 @@ api.patch('/me/preferences', (request, response) => {
   if (!body) return;
   const user = auth(request);
   db.prepare('UPDATE users SET theme=?, font_scale=?, updated_at=? WHERE id=?').run(body.theme ?? user.theme, body.fontScale ?? user.font_scale, now(), user.id);
+  response.json({ user: privateUser(refreshUser(user.id)) });
+});
+
+api.patch('/me/location', (request, response) => {
+  const body = parse(z.object({
+    latitude: z.number().min(-90).max(90).nullable().optional(),
+    longitude: z.number().min(-180).max(180).nullable().optional(),
+    city: z.string().trim().max(60).optional(),
+    area: z.string().trim().max(80).optional(),
+    country: z.string().trim().max(60).optional(),
+    countryCode: z.string().trim().max(4).optional(),
+    originCountry: z.string().trim().max(60).optional(),
+    originCountryCode: z.string().trim().max(4).optional(),
+    locationConsent: z.boolean().optional(),
+  }), request.body, response);
+  if (!body) return;
+  const user = auth(request);
+  const locMeta = resolveCountryMeta(body.country ?? user.country, body.countryCode ?? user.country_code);
+  const originCountryInput = body.originCountry ?? (user.origin_country || locMeta.country);
+  const originCodeInput = body.originCountryCode ?? (user.origin_country_code || locMeta.countryCode);
+  const originMeta = resolveCountryMeta(originCountryInput, originCodeInput);
+  const nextLat = body.latitude === undefined ? user.latitude : body.latitude;
+  const nextLng = body.longitude === undefined ? user.longitude : body.longitude;
+  const nextCity = body.city ?? user.city;
+  const nextArea = body.area ?? user.area;
+  const nextConsent = body.locationConsent === undefined ? user.location_consent : Number(body.locationConsent);
+  const timestamp = now();
+  db.prepare(`UPDATE users SET latitude=?, longitude=?, city=?, area=?, country=?, country_code=?, flag=?, origin_country=?, origin_country_code=?, origin_flag=?, location_consent=?, location_updated_at=?, updated_at=? WHERE id=?`)
+    .run(nextLat, nextLng, nextCity, nextArea, locMeta.country, locMeta.countryCode, locMeta.flag, originMeta.country, originMeta.countryCode, originMeta.flag, nextConsent, timestamp, timestamp, user.id);
   response.json({ user: privateUser(refreshUser(user.id)) });
 });
 
@@ -124,12 +169,68 @@ api.get('/rtc/ice-servers', (request, response) => {
 });
 
 api.patch('/me', (request, response) => {
-  const body = parse(z.object({ name: z.string().trim().min(2).max(24).optional(), about: z.string().trim().max(280).optional(), interests: z.array(z.string().trim().min(1).max(30)).max(8).optional(), city: z.string().trim().max(50).optional(), country: z.string().trim().max(50).optional(), language: z.string().trim().max(40).optional() }), request.body, response);
+  const body = parse(z.object({
+    name: z.string().trim().min(2).max(24).optional(),
+    gender: z.enum(['Man', 'Woman', 'Other']).optional(),
+    about: z.string().trim().max(280).optional(),
+    interests: z.array(z.string().trim().min(1).max(30)).max(8).optional(),
+    city: z.string().trim().max(50).optional(),
+    area: z.string().trim().max(80).optional(),
+    country: z.string().trim().max(50).optional(),
+    countryCode: z.string().trim().max(4).optional(),
+    originCountry: z.string().trim().max(50).optional(),
+    originCountryCode: z.string().trim().max(4).optional(),
+    language: z.string().trim().max(40).optional(),
+    locationConsent: z.boolean().optional(),
+  }), request.body, response);
   if (!body) return;
   const user = auth(request);
-  const next = { name: body.name ?? user.name, about: body.about ?? user.about, interests: JSON.stringify(body.interests ?? JSON.parse(user.interests)), city: body.city ?? user.city, country: body.country ?? user.country, language: body.language ?? user.language };
-  db.prepare('UPDATE users SET name=?, about=?, interests=?, city=?, country=?, language=?, updated_at=? WHERE id=?').run(next.name, next.about, next.interests, next.city, next.country, next.language, now(), user.id);
+  const locMeta = resolveCountryMeta(body.country ?? user.country, body.countryCode ?? user.country_code);
+  const originMeta = resolveCountryMeta(body.originCountry ?? (user.origin_country || locMeta.country), body.originCountryCode ?? (user.origin_country_code || locMeta.countryCode));
+  const next = {
+    name: body.name ?? user.name,
+    gender: body.gender ?? user.gender,
+    about: body.about ?? user.about,
+    interests: JSON.stringify(body.interests ?? JSON.parse(user.interests)),
+    city: body.city ?? user.city,
+    area: body.area ?? user.area,
+    country: locMeta.country,
+    countryCode: locMeta.countryCode,
+    flag: locMeta.flag !== '🌍' ? locMeta.flag : user.flag,
+    originCountry: originMeta.country,
+    originCountryCode: originMeta.countryCode,
+    originFlag: originMeta.flag !== '🌍' ? originMeta.flag : (user.origin_flag || user.flag),
+    language: body.language ?? user.language,
+    locationConsent: body.locationConsent === undefined ? user.location_consent : Number(body.locationConsent),
+  };
+  db.prepare('UPDATE users SET name=?, gender=?, about=?, interests=?, city=?, area=?, country=?, country_code=?, flag=?, origin_country=?, origin_country_code=?, origin_flag=?, language=?, location_consent=?, updated_at=? WHERE id=?')
+    .run(next.name, next.gender, next.about, next.interests, next.city, next.area, next.country, next.countryCode, next.flag, next.originCountry, next.originCountryCode, next.originFlag, next.language, next.locationConsent, now(), user.id);
   response.json({ user: privateUser(refreshUser(user.id)) });
+});
+
+api.get('/users/:userId/profile', (request, response) => {
+  const viewer = auth(request);
+  const target = userById(request.params.userId);
+  if (!target) return response.status(404).json({ error: 'Person not found' });
+  const blockedByMe = Boolean(db.prepare('SELECT 1 FROM blocks WHERE user_id=? AND blocked_id=?').get(viewer.id, target.id));
+  const blockedMe = Boolean(db.prepare('SELECT 1 FROM blocks WHERE user_id=? AND blocked_id=?').get(target.id, viewer.id));
+  if (blockedMe) return response.status(403).json({ error: 'Profile unavailable' });
+  const isFriend = Boolean(db.prepare('SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND approved_at IS NOT NULL').get(viewer.id, target.id));
+  const friendPending = Boolean(db.prepare('SELECT 1 FROM friend_requests WHERE sender_id=? AND receiver_id=?').get(viewer.id, target.id));
+  const likedRow = db.prepare('SELECT kind FROM likes WHERE user_id=? AND liked_id=?').get(viewer.id, target.id) as { kind: string } | undefined;
+  const coinStats = db.prepare(`SELECT COUNT(*) AS receivedCount, COALESCE(SUM(purchased_delta + earned_delta), 0) AS totalReceived FROM coin_transactions WHERE user_id=? AND type='transfer_received'`).get(target.id) as { receivedCount: number; totalReceived: number };
+  response.json({
+    profile: {
+      ...publicUser(target, viewer),
+      online: isUserOnline(target.id),
+      isFriend,
+      friendPending,
+      isBlocked: blockedByMe,
+      likedKind: likedRow?.kind ?? null,
+      coinsReceivedCount: coinStats.receivedCount ?? 0,
+      totalCoinsReceived: coinStats.totalReceived ?? 0,
+    },
+  });
 });
 
 api.get('/people', (request, response) => {
@@ -143,19 +244,128 @@ api.get('/people', (request, response) => {
     AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = @userId AND f.friend_id = u.id AND f.approved_at IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM conversations c WHERE (c.user_a = @userId AND c.user_b = u.id) OR (c.user_b = @userId AND c.user_a = u.id))
     ORDER BY u.is_demo ASC, u.updated_at DESC LIMIT 100`).all({ userId: user.id }) as UserRow[];
-  const people = rows.filter((person) => (gender === 'All' || person.gender === gender) && (!query || `${person.name} ${person.country} ${person.city} ${person.interests}`.toLowerCase().includes(query))).map((person) => ({ ...publicUser(person), online: isUserOnline(person.id) }));
+  const people = rows
+    .filter((person) => (gender === 'All' || person.gender === gender) && (!query || `${person.name} ${person.country} ${person.city} ${person.interests}`.toLowerCase().includes(query)))
+    .map((person) => ({ ...publicUser(person, user), online: isUserOnline(person.id) }));
   response.json({ people });
 });
 
+api.get('/people/nearby', (request, response) => {
+  const viewer = auth(request);
+  const radiusParam = Number(request.query.radiusKm ?? 0);
+  const maxRadiusKm = Number.isFinite(radiusParam) && radiusParam > 0 ? radiusParam : null;
+  const gender = String(request.query.gender ?? 'All');
+  const realMembersOnly = process.env.NODE_ENV === 'production' ? 'AND u.is_demo = 0' : '';
+  const rows = db.prepare(`SELECT * FROM users u WHERE u.id <> @userId ${realMembersOnly}
+    AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE user_id = @userId)
+    AND u.id NOT IN (SELECT user_id FROM blocks WHERE blocked_id = @userId)
+    ORDER BY u.is_demo ASC, u.updated_at DESC LIMIT 150`).all({ userId: viewer.id }) as UserRow[];
+
+  const enriched = rows
+    .filter((person) => gender === 'All' || person.gender === gender)
+    .map((person) => ({ ...publicUser(person, viewer), online: isUserOnline(person.id) }))
+    .filter((person) => {
+      if (maxRadiusKm === null) return true;
+      if (person.distanceKm === null) return false;
+      return person.distanceKm <= maxRadiusKm;
+    })
+    .sort((a, b) => {
+      if (a.distanceKm !== null && b.distanceKm !== null) return a.distanceKm - b.distanceKm;
+      if (a.distanceKm !== null) return -1;
+      if (b.distanceKm !== null) return 1;
+      return Number(Boolean(b.online)) - Number(Boolean(a.online));
+    });
+
+  response.json({
+    viewerHasLocation: typeof viewer.latitude === 'number' && typeof viewer.longitude === 'number',
+    viewerPremium: isPremium(viewer),
+    viewerCity: viewer.city,
+    viewerCountry: viewer.country,
+    viewerFlag: viewer.flag,
+    people: enriched,
+  });
+});
+
+// Daily Dating Cards
+api.get('/dating/cards', (request, response) => {
+  const viewer = auth(request);
+  const today = new Date().toISOString().slice(0, 10);
+  const tomorrow = new Date(Date.parse(`${today}T00:00:00.000Z`) + 86400_000).toISOString();
+  const realMembersOnly = process.env.NODE_ENV === 'production' ? 'AND u.is_demo = 0' : '';
+  const candidates = db.prepare(`SELECT * FROM users u WHERE u.id <> @userId ${realMembersOnly}
+    AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE user_id = @userId)
+    AND u.id NOT IN (SELECT user_id FROM blocks WHERE blocked_id = @userId)
+    LIMIT 200`).all({ userId: viewer.id }) as UserRow[];
+  const swipedTodayRows = db.prepare('SELECT target_id FROM dating_swipes WHERE user_id=? AND swipe_date=?').all(viewer.id, today) as { target_id: string }[];
+  const swipedSet = new Set(swipedTodayRows.map((row) => row.target_id));
+
+  // Deterministic daily order so suggestions refresh cleanly every day
+  const ordered = [...candidates].sort((a, b) => {
+    const hashA = crypto.createHash('sha256').update(`${viewer.id}:${today}:${a.id}`).digest('hex');
+    const hashB = crypto.createHash('sha256').update(`${viewer.id}:${today}:${b.id}`).digest('hex');
+    return hashA.localeCompare(hashB);
+  }).slice(0, 20);
+
+  const cards = ordered
+    .filter((person) => !swipedSet.has(person.id))
+    .map((person) => ({ ...publicUser(person, viewer), online: isUserOnline(person.id) }));
+
+  response.json({
+    date: today,
+    refreshesAt: tomorrow,
+    totalToday: ordered.length,
+    swipedToday: swipedSet.size,
+    remaining: cards.length,
+    cards,
+  });
+});
+
+api.post('/dating/cards/:targetId/swipe', (request, response) => {
+  const body = parse(z.object({ action: z.enum(['like', 'pass', 'super']) }), request.body, response);
+  if (!body) return;
+  const viewer = auth(request);
+  const target = userById(request.params.targetId);
+  if (!target || target.id === viewer.id) return response.status(404).json({ error: 'Person not found' });
+  if (isBlockedBetween(viewer.id, target.id)) return response.status(403).json({ error: 'Action unavailable' });
+  if (body.action === 'super' && !isPremium(viewer)) return response.status(402).json({ error: 'Premium required for Super Like', code: 'PREMIUM_REQUIRED' });
+  const today = new Date().toISOString().slice(0, 10);
+  const timestamp = now();
+  let mutual = false;
+  db.transaction(() => {
+    db.prepare(`INSERT INTO dating_swipes (user_id, target_id, action, swipe_date, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, target_id, swipe_date) DO UPDATE SET action=excluded.action, created_at=excluded.created_at`)
+      .run(viewer.id, target.id, body.action, today, timestamp);
+    if (body.action === 'like' || body.action === 'super') {
+      db.prepare(`INSERT INTO likes (user_id, liked_id, kind, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, liked_id) DO UPDATE SET kind=excluded.kind, created_at=excluded.created_at`)
+        .run(viewer.id, target.id, body.action, timestamp);
+      mutual = Boolean(db.prepare('SELECT 1 FROM likes WHERE user_id=? AND liked_id=?').get(target.id, viewer.id));
+    }
+  })();
+  if (body.action === 'like' || body.action === 'super') {
+    createNotification(
+      target.id,
+      mutual ? 'dating_mutual' : 'dating_like',
+      mutual ? `Mutual match with ${viewer.name}!` : `${viewer.name} ${body.action === 'super' ? 'Super Liked' : 'liked'} your card`,
+      mutual ? `You and ${viewer.name} liked each other on Daily Dating Cards!` : `Open Daily Dating Cards to check them out.`,
+      viewer.id,
+      viewer.id
+    );
+    publishToUser(target.id, { type: mutual ? 'dating.mutual' : 'dating.liked', fromUser: publicUser(viewer, target), kind: body.action, at: timestamp });
+  }
+  response.status(201).json({ swiped: true, action: body.action, mutual });
+});
+
 api.post('/matches', (request, response) => {
-  const body = parse(z.object({ preference: z.enum(['Random', 'Male', 'Female']) }), request.body, response);
+  const body = parse(z.object({ preference: z.enum(['Random', 'Male', 'Female']), mode: z.enum(['Text', 'Voice', 'Video']).default('Text') }), request.body, response);
   if (!body) return;
   const user = auth(request);
   if (!isUserOnline(user.id)) return response.status(409).json({ error: 'Connect to live matching before searching' });
   const activeId = matchingConversation(user.id);
   if (activeId) {
-    const active = db.prepare('SELECT user_a, user_b FROM conversations WHERE id = ? AND ended_at IS NULL').get(activeId) as { user_a: string; user_b: string } | undefined;
-    if (active) return response.json({ conversationId: activeId, partner: publicUser(userById(active.user_a === user.id ? active.user_b : active.user_a) as UserRow), user: privateUser(user) });
+    const active = db.prepare('SELECT user_a, user_b, created_at FROM conversations WHERE id = ? AND ended_at IS NULL').get(activeId) as { user_a: string; user_b: string; created_at: string } | undefined;
+    if (active) {
+      const partner = userById(active.user_a === user.id ? active.user_b : active.user_a) as UserRow;
+      return response.json({ conversationId: activeId, createdAt: active.created_at, callUnlocks: callUnlockStatus(active.created_at), partner: publicUser(partner, user), user: privateUser(user) });
+    }
     releaseMatch(activeId);
   }
   const adAccess = adAccessForMatch(user);
@@ -170,7 +380,7 @@ api.post('/matches', (request, response) => {
     if (entry.preference !== 'Random' && !isPremium(candidate) && candidate.points < 50) return false;
     if (entry.preference === 'Male' && user.gender !== 'Man') return false;
     if (entry.preference === 'Female' && user.gender !== 'Woman') return false;
-    return !db.prepare('SELECT 1 FROM blocks WHERE (user_id=? AND blocked_id=?) OR (user_id=? AND blocked_id=?)').get(user.id, candidateId, candidateId, user.id);
+    return !isBlockedBetween(user.id, candidateId);
   });
   if (!queued) {
     queueMatch(user.id, body.preference);
@@ -178,14 +388,17 @@ api.post('/matches', (request, response) => {
   }
   const partner = userById(queued[0]) as UserRow;
   const conversationId = id('con');
+  const timestamp = now();
   db.transaction(() => {
-    if (gender && !isPremium(user)) db.prepare('UPDATE users SET points = points - 50, updated_at = ? WHERE id = ?').run(now(), user.id);
-    if (queued[1].preference !== 'Random' && !isPremium(partner)) db.prepare('UPDATE users SET points = points - 50, updated_at = ? WHERE id = ?').run(now(), partner.id);
-    db.prepare('INSERT INTO conversations (id, user_a, user_b, created_at) VALUES (?, ?, ?, ?)').run(conversationId, user.id, partner.id, now());
+    if (gender && !isPremium(user)) db.prepare('UPDATE users SET points = points - 50, updated_at = ? WHERE id = ?').run(timestamp, user.id);
+    if (queued[1].preference !== 'Random' && !isPremium(partner)) db.prepare('UPDATE users SET points = points - 50, updated_at = ? WHERE id = ?').run(timestamp, partner.id);
+    db.prepare('INSERT INTO conversations (id, user_a, user_b, created_at) VALUES (?, ?, ?, ?)').run(conversationId, user.id, partner.id, timestamp);
+    db.prepare('INSERT INTO match_history (id, conversation_id, user_a, user_b, preference, mode, matched_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id('mh'), conversationId, user.id, partner.id, body.preference, body.mode, timestamp);
   })();
   reserveMatch(user.id, partner.id, conversationId);
-  publishToUser(partner.id, { type: 'match.invite', conversationId, fromUserId: user.id, at: now() });
-  response.status(201).json({ conversationId, partner: publicUser(partner), user: privateUser(refreshUser(user.id)) });
+  publishToUser(partner.id, { type: 'match.invite', conversationId, fromUserId: user.id, createdAt: timestamp, at: timestamp });
+  response.status(201).json({ conversationId, createdAt: timestamp, callUnlocks: callUnlockStatus(timestamp), partner: publicUser(partner, user), user: privateUser(refreshUser(user.id)) });
 });
 
 api.delete('/matches/waiting', (request, response) => {
@@ -193,42 +406,86 @@ api.delete('/matches/waiting', (request, response) => {
   response.status(204).end();
 });
 
+api.get('/matches/history', (request, response) => {
+  const user = auth(request);
+  const countRow = db.prepare('SELECT COUNT(*) AS count FROM match_history WHERE user_a=? OR user_b=?').get(user.id, user.id) as { count: number };
+  if (!isPremium(user)) {
+    return response.status(402).json({
+      error: 'Match History is a Bloom Premium feature. Upgrade to view all your previous matches.',
+      code: 'PREMIUM_REQUIRED',
+      totalMatches: countRow.count,
+    });
+  }
+  const rows = db.prepare(`
+    SELECT * FROM match_history
+    WHERE user_a=? OR user_b=?
+    ORDER BY matched_at DESC LIMIT 100
+  `).all(user.id, user.id) as { id: string; conversation_id: string | null; user_a: string; user_b: string; preference: string; mode: string; matched_at: string; ended_at: string | null }[];
+
+  const history = rows.map((row) => {
+    const partnerId = row.user_a === user.id ? row.user_b : row.user_a;
+    const partner = userById(partnerId);
+    if (!partner) return null;
+    const isFriend = Boolean(db.prepare('SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND approved_at IS NOT NULL').get(user.id, partnerId));
+    const isBlocked = isBlockedBetween(user.id, partnerId);
+    const durationSeconds = row.ended_at ? Math.max(0, Math.floor((Date.parse(row.ended_at) - Date.parse(row.matched_at)) / 1000)) : null;
+    return {
+      id: row.id,
+      conversationId: row.conversation_id,
+      partner: { ...publicUser(partner, user), online: isUserOnline(partner.id) },
+      preference: row.preference,
+      mode: row.mode,
+      matchedAt: row.matched_at,
+      endedAt: row.ended_at,
+      durationSeconds,
+      isFriend,
+      isBlocked,
+    };
+  }).filter(Boolean);
+
+  response.json({ totalMatches: countRow.count, history });
+});
+
 api.post('/matches/:conversationId/end', (request, response) => {
   const user = auth(request);
   const conversation = db.prepare('SELECT user_a, user_b FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)').get(request.params.conversationId, user.id, user.id) as { user_a: string; user_b: string } | undefined;
   if (!conversation) return response.status(404).json({ error: 'Match not found' });
-  const ended = db.prepare('UPDATE conversations SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(now(), request.params.conversationId);
+  const timestamp = now();
+  const ended = db.prepare('UPDATE conversations SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(timestamp, request.params.conversationId);
+  db.prepare('UPDATE match_history SET ended_at = ? WHERE conversation_id = ? AND ended_at IS NULL').run(timestamp, request.params.conversationId);
   if (ended.changes) {
     for (const dueUserId of recordCompletedConversation(request.params.conversationId, [conversation.user_a, conversation.user_b])) {
-      publishToUser(dueUserId, { type: 'ad.due', at: now() });
+      publishToUser(dueUserId, { type: 'ad.due', at: timestamp });
     }
   }
   releaseMatch(request.params.conversationId);
-  publishToUser(conversation.user_a === user.id ? conversation.user_b : conversation.user_a, { type: 'match.ended', conversationId: request.params.conversationId, at: now() });
+  publishToUser(conversation.user_a === user.id ? conversation.user_b : conversation.user_a, { type: 'match.ended', conversationId: request.params.conversationId, at: timestamp });
   response.status(204).end();
 });
 
 api.get('/friends', (request, response) => {
-  const rows = db.prepare('SELECT u.* FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ? AND f.approved_at IS NOT NULL ORDER BY f.approved_at DESC').all(auth(request).id) as UserRow[];
-  response.json({ friends: rows.map((person) => ({ ...publicUser(person), online: isUserOnline(person.id) })) });
+  const user = auth(request);
+  const rows = db.prepare('SELECT u.* FROM friends f JOIN users u ON u.id = f.friend_id WHERE f.user_id = ? AND f.approved_at IS NOT NULL ORDER BY f.approved_at DESC').all(user.id) as UserRow[];
+  response.json({ friends: rows.map((person) => ({ ...publicUser(person, user), online: isUserOnline(person.id) })) });
 });
 
 api.get('/friend-requests', (request, response) => {
   const user = auth(request);
   const incoming = db.prepare('SELECT u.* FROM friend_requests r JOIN users u ON u.id = r.sender_id WHERE r.receiver_id = ? ORDER BY r.created_at DESC').all(user.id) as UserRow[];
   const outgoing = db.prepare('SELECT receiver_id FROM friend_requests WHERE sender_id = ?').all(user.id) as { receiver_id: string }[];
-  response.json({ incoming: incoming.map((person) => ({ ...publicUser(person), online: isUserOnline(person.id) })), outgoing: outgoing.map((row) => row.receiver_id) });
+  response.json({ incoming: incoming.map((person) => ({ ...publicUser(person, user), online: isUserOnline(person.id) })), outgoing: outgoing.map((row) => row.receiver_id) });
 });
 
 api.post('/friends/:friendId', (request, response) => {
   const user = auth(request); const friend = userById(request.params.friendId);
   if (!friend || friend.id === user.id) return response.status(404).json({ error: 'Person not found' });
-  if (db.prepare('SELECT 1 FROM blocks WHERE (user_id=? AND blocked_id=?) OR (user_id=? AND blocked_id=?)').get(user.id, friend.id, friend.id, user.id)) return response.status(403).json({ error: 'Friend request unavailable' });
-  if (db.prepare('SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND approved_at IS NOT NULL').get(user.id, friend.id)) return response.json({ status: 'friends', friend: publicUser(friend) });
+  if (isBlockedBetween(user.id, friend.id)) return response.status(403).json({ error: 'Friend request unavailable' });
+  if (db.prepare('SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND approved_at IS NOT NULL').get(user.id, friend.id)) return response.json({ status: 'friends', friend: publicUser(friend, user) });
   const timestamp = now();
   db.prepare('INSERT OR IGNORE INTO friend_requests (sender_id, receiver_id, created_at) VALUES (?, ?, ?)').run(user.id, friend.id, timestamp);
+  createNotification(friend.id, 'friend_request', 'New friend request', `${user.name} sent you a friend request.`, user.id, user.id);
   publishToUser(friend.id, { type: 'friend.requested', fromUserId: user.id, at: timestamp });
-  response.status(201).json({ status: 'pending', friend: publicUser(friend) });
+  response.status(201).json({ status: 'pending', friend: publicUser(friend, user) });
 });
 
 api.post('/friend-requests/:senderId/accept', (request, response) => {
@@ -240,8 +497,9 @@ api.post('/friend-requests/:senderId/accept', (request, response) => {
     db.prepare('INSERT INTO friends (user_id, friend_id, created_at, approved_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, friend_id) DO UPDATE SET approved_at=excluded.approved_at').run(user.id, sender.id, timestamp, timestamp);
     db.prepare('INSERT INTO friends (user_id, friend_id, created_at, approved_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, friend_id) DO UPDATE SET approved_at=excluded.approved_at').run(sender.id, user.id, timestamp, timestamp);
   })();
-  publishToUser(sender.id, { type: 'friend.added', friend: publicUser(user), at: timestamp });
-  response.json({ friend: publicUser(sender) });
+  createNotification(sender.id, 'friend_accepted', 'Friend request accepted', `${user.name} accepted your friend request. You can now chat anytime!`, user.id, user.id);
+  publishToUser(sender.id, { type: 'friend.added', friend: publicUser(user, sender), at: timestamp });
+  response.json({ friend: publicUser(sender, user) });
 });
 
 api.delete('/friend-requests/:senderId', (request, response) => {
@@ -260,6 +518,24 @@ api.delete('/friends/:friendId', (request, response) => {
   response.status(204).end();
 });
 
+// Block & Unblock Management
+api.get('/blocks', (request, response) => {
+  const user = auth(request);
+  const rows = db.prepare(`
+    SELECT u.*, b.created_at AS blocked_at
+    FROM blocks b
+    JOIN users u ON u.id = b.blocked_id
+    WHERE b.user_id = ?
+    ORDER BY b.created_at DESC
+  `).all(user.id) as (UserRow & { blocked_at: string })[];
+  response.json({
+    blocked: rows.map((row) => ({
+      ...publicUser(row, user),
+      blockedAt: row.blocked_at,
+    })),
+  });
+});
+
 api.post('/blocks/:blockedId', (request, response) => {
   const user = auth(request); const blocked = userById(request.params.blockedId);
   if (!blocked || blocked.id === user.id) return response.status(404).json({ error: 'Person not found' });
@@ -269,10 +545,130 @@ api.post('/blocks/:blockedId', (request, response) => {
     db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)').run(user.id, blocked.id, blocked.id, user.id);
     db.prepare('DELETE FROM friend_requests WHERE (sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)').run(user.id, blocked.id, blocked.id, user.id);
     db.prepare('UPDATE conversations SET ended_at = ? WHERE ended_at IS NULL AND ((user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?))').run(timestamp, user.id, blocked.id, blocked.id, user.id);
+    db.prepare('UPDATE match_history SET ended_at = ? WHERE ended_at IS NULL AND ((user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?))').run(timestamp, user.id, blocked.id, blocked.id, user.id);
   })();
   const activeConversation = db.prepare('SELECT id FROM conversations WHERE ended_at = ? AND ((user_a=? AND user_b=?) OR (user_a=? AND user_b=?)) ORDER BY created_at DESC LIMIT 1').get(timestamp, user.id, blocked.id, blocked.id, user.id) as { id: string } | undefined;
   if (activeConversation) releaseMatch(activeConversation.id);
   publishToUser(blocked.id, { type: 'conversation.blocked', byUserId: user.id, at: timestamp });
+  response.status(204).end();
+});
+
+api.delete('/blocks/:blockedId', (request, response) => {
+  const user = auth(request);
+  db.prepare('DELETE FROM blocks WHERE user_id = ? AND blocked_id = ?').run(user.id, request.params.blockedId);
+  response.status(204).end();
+});
+
+// Separate General Mailbox & Creator Mailbox
+api.get('/mail', (request, response) => {
+  const user = auth(request);
+  const mailbox = request.query.mailbox === 'creator' ? 'creator' : 'general';
+  const folder = request.query.folder === 'sent' ? 'sent' : 'inbox';
+
+  const rows = folder === 'inbox'
+    ? db.prepare('SELECT * FROM mails WHERE recipient_id=? AND mailbox_type=? ORDER BY created_at DESC LIMIT 100').all(user.id, mailbox) as Record<string, unknown>[]
+    : db.prepare('SELECT * FROM mails WHERE sender_id=? AND mailbox_type=? ORDER BY created_at DESC LIMIT 100').all(user.id, mailbox) as Record<string, unknown>[];
+
+  const mails = rows.map((row) => {
+    const sender = userById(String(row.sender_id));
+    const recipient = userById(String(row.recipient_id));
+    if (!sender || !recipient) return null;
+    return {
+      id: row.id,
+      mailboxType: row.mailbox_type,
+      subject: row.subject,
+      body: row.body,
+      readAt: row.read_at,
+      createdAt: row.created_at,
+      sender: { ...publicUser(sender, user), online: isUserOnline(sender.id) },
+      recipient: { ...publicUser(recipient, user), online: isUserOnline(recipient.id) },
+    };
+  }).filter(Boolean);
+
+  const unreadGeneral = (db.prepare("SELECT COUNT(*) AS n FROM mails WHERE recipient_id=? AND mailbox_type='general' AND read_at IS NULL").get(user.id) as { n: number }).n;
+  const unreadCreator = (db.prepare("SELECT COUNT(*) AS n FROM mails WHERE recipient_id=? AND mailbox_type='creator' AND read_at IS NULL").get(user.id) as { n: number }).n;
+
+  response.json({ mailbox, folder, mails, unreadGeneral, unreadCreator, isCreator: isApprovedCreator(user) });
+});
+
+api.post('/mail', (request, response) => {
+  const body = parse(z.object({
+    recipientId: z.string().min(1),
+    mailboxType: z.enum(['general', 'creator']).default('general'),
+    subject: z.string().trim().max(120).default(''),
+    body: z.string().trim().min(1).max(2000),
+  }), request.body, response);
+  if (!body) return;
+  const sender = auth(request);
+  const recipient = userById(body.recipientId);
+  if (!recipient || recipient.id === sender.id) return response.status(404).json({ error: 'Recipient not found' });
+  if (isBlockedBetween(sender.id, recipient.id)) return response.status(403).json({ error: 'Cannot mail this user' });
+  if (body.mailboxType === 'creator' && !isApprovedCreator(recipient)) {
+    return response.status(400).json({ error: 'This member does not have an active Creator Mailbox. Use regular Mail instead.' });
+  }
+  const mailId = id('ml');
+  const timestamp = now();
+  db.prepare('INSERT INTO mails (id, sender_id, recipient_id, mailbox_type, subject, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(mailId, sender.id, recipient.id, body.mailboxType, body.subject, body.body, timestamp);
+  createNotification(
+    recipient.id,
+    body.mailboxType === 'creator' ? 'creator_mail' : 'general_mail',
+    body.mailboxType === 'creator' ? `New Creator Mail from ${sender.name}` : `New Mail from ${sender.name}`,
+    body.subject ? `${body.subject}: ${body.body.slice(0, 80)}` : body.body.slice(0, 100),
+    sender.id,
+    mailId
+  );
+  const mail = {
+    id: mailId,
+    mailboxType: body.mailboxType,
+    subject: body.subject,
+    body: body.body,
+    readAt: null,
+    createdAt: timestamp,
+    sender: publicUser(sender, recipient),
+    recipient: publicUser(recipient, sender),
+  };
+  publishToUser(recipient.id, { type: 'mail.received', mailboxType: body.mailboxType, mail, at: timestamp });
+  response.status(201).json({ mail });
+});
+
+api.patch('/mail/:mailId/read', (request, response) => {
+  const user = auth(request);
+  const timestamp = now();
+  const updated = db.prepare('UPDATE mails SET read_at = COALESCE(read_at, ?) WHERE id=? AND recipient_id=?').run(timestamp, request.params.mailId, user.id);
+  if (!updated.changes) return response.status(404).json({ error: 'Mail not found' });
+  response.json({ readAt: timestamp });
+});
+
+api.delete('/mail/:mailId', (request, response) => {
+  const user = auth(request);
+  db.prepare('DELETE FROM mails WHERE id=? AND (sender_id=? OR recipient_id=?)').run(request.params.mailId, user.id, user.id);
+  response.status(204).end();
+});
+
+// Notifications
+api.get('/notifications', (request, response) => {
+  const user = auth(request);
+  const rows = db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 60').all(user.id) as Record<string, unknown>[];
+  const unreadCount = (db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read_at IS NULL').get(user.id) as { n: number }).n;
+  response.json({
+    unreadCount,
+    notifications: rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      title: row.title,
+      body: row.body,
+      actorId: row.actor_id,
+      referenceId: row.reference_id,
+      readAt: row.read_at,
+      createdAt: row.created_at,
+    })),
+  });
+});
+
+api.patch('/notifications/read-all', (request, response) => {
+  const user = auth(request);
+  db.prepare('UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE user_id=?').run(now(), user.id);
   response.status(204).end();
 });
 
@@ -282,7 +678,8 @@ api.post('/likes/:likedId', (request, response) => {
   if (!liked) return response.status(404).json({ error: 'Person not found' });
   if (body.kind === 'super' && !isPremium(user)) return response.status(402).json({ error: 'Premium required', code: 'PREMIUM_REQUIRED' });
   db.prepare(`INSERT INTO likes (user_id, liked_id, kind, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, liked_id) DO UPDATE SET kind=excluded.kind, created_at=excluded.created_at`).run(user.id, liked.id, body.kind, now());
-  response.status(201).json({ liked: true, mutual: Boolean(db.prepare('SELECT 1 FROM likes WHERE user_id = ? AND liked_id = ?').get(liked.id, user.id)) });
+  const mutual = Boolean(db.prepare('SELECT 1 FROM likes WHERE user_id = ? AND liked_id = ?').get(liked.id, user.id));
+  response.status(201).json({ liked: true, mutual });
 });
 
 api.post('/points/transfer', (request, response) => {
@@ -294,7 +691,7 @@ api.post('/points/transfer', (request, response) => {
     db.prepare('UPDATE users SET points=points-?, updated_at=? WHERE id=?').run(body.amount, now(), sender.id);
     db.prepare('UPDATE users SET points=points+?, updated_at=? WHERE id=?').run(body.amount, now(), recipient.id);
   })();
-  publishToUser(recipient.id, { type: 'points.received', fromUser: publicUser(sender), amount: body.amount, at: now() });
+  publishToUser(recipient.id, { type: 'points.received', fromUser: publicUser(sender, recipient), amount: body.amount, at: now() });
   response.json({ user: privateUser(refreshUser(sender.id)) });
 });
 
@@ -303,7 +700,8 @@ api.get('/conversations', (request, response) => {
   const rows = db.prepare(`SELECT c.*, CASE WHEN c.user_a = @id THEN c.user_b ELSE c.user_a END AS partner_id, (SELECT CASE WHEN m.one_view = 1 THEN 'One View message' ELSE m.text END FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message, (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_at FROM conversations c WHERE c.created_at > @cutoff AND (c.user_a = @id OR c.user_b = @id) ORDER BY COALESCE(last_message_at, c.created_at) DESC`).all({ id: user.id, cutoff: new Date(Date.now() - CHAT_LIFETIME_MS).toISOString() }) as Record<string, unknown>[];
   response.json({ conversations: rows.map((row) => {
     const partner = userById(String(row.partner_id)) as UserRow;
-    return { id: row.id, partner: { ...publicUser(partner), online: isUserOnline(partner.id) }, lastMessage: row.last_message ?? null, updatedAt: row.last_message_at ?? row.created_at, endedAt: row.ended_at };
+    const createdAt = String(row.created_at);
+    return { id: row.id, createdAt, callUnlocks: callUnlockStatus(createdAt), partner: { ...publicUser(partner, user), online: isUserOnline(partner.id) }, lastMessage: row.last_message ?? null, updatedAt: row.last_message_at ?? row.created_at, endedAt: row.ended_at };
   }) });
 });
 
@@ -311,21 +709,26 @@ api.post('/conversations', (request, response) => {
   const body = parse(z.object({ partnerId: z.string().min(1) }), request.body, response); if (!body) return;
   const user = auth(request); const partner = userById(body.partnerId);
   if (!partner || partner.id === user.id) return response.status(404).json({ error: 'Person not found' });
-  const blocked = db.prepare('SELECT 1 FROM blocks WHERE (user_id=? AND blocked_id=?) OR (user_id=? AND blocked_id=?)').get(user.id, partner.id, partner.id, user.id);
-  if (blocked) return response.status(403).json({ error: 'Conversation unavailable' });
+  if (isBlockedBetween(user.id, partner.id)) return response.status(403).json({ error: 'Conversation unavailable' });
   if (!db.prepare('SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND approved_at IS NOT NULL').get(user.id, partner.id)) return response.status(403).json({ error: 'Accept a friend request before starting a private chat' });
-  const existing = db.prepare('SELECT id, ended_at FROM conversations WHERE created_at > ? AND ((user_a=? AND user_b=?) OR (user_a=? AND user_b=?)) ORDER BY created_at DESC LIMIT 1').get(new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), user.id, partner.id, partner.id, user.id) as { id: string; ended_at: string | null } | undefined;
+  const existing = db.prepare('SELECT id, created_at, ended_at FROM conversations WHERE created_at > ? AND ((user_a=? AND user_b=?) OR (user_a=? AND user_b=?)) ORDER BY created_at DESC LIMIT 1').get(new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), user.id, partner.id, partner.id, user.id) as { id: string; created_at: string; ended_at: string | null } | undefined;
   const conversationId = existing?.id ?? id('con');
+  const createdAt = existing?.created_at ?? now();
   if (existing?.ended_at) db.prepare('UPDATE conversations SET ended_at = NULL WHERE id = ?').run(existing.id);
-  if (!existing) db.prepare('INSERT INTO conversations (id, user_a, user_b, created_at) VALUES (?, ?, ?, ?)').run(conversationId, user.id, partner.id, now());
-  response.status(existing ? 200 : 201).json({ conversationId, partner: publicUser(partner) });
+  if (!existing) db.prepare('INSERT INTO conversations (id, user_a, user_b, created_at) VALUES (?, ?, ?, ?)').run(conversationId, user.id, partner.id, createdAt);
+  response.status(existing ? 200 : 201).json({ conversationId, createdAt, callUnlocks: callUnlockStatus(createdAt), partner: publicUser(partner, user) });
 });
 
 api.get('/conversations/:conversationId/messages', (request, response) => {
-  const user = auth(request); const conversation = db.prepare('SELECT 1 FROM conversations WHERE id=? AND created_at > ? AND (user_a=? OR user_b=?)').get(request.params.conversationId, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), user.id, user.id);
+  const user = auth(request);
+  const conversation = db.prepare('SELECT created_at FROM conversations WHERE id=? AND created_at > ? AND (user_a=? OR user_b=?)').get(request.params.conversationId, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), user.id, user.id) as { created_at: string } | undefined;
   if (!conversation) return response.status(404).json({ error: 'Conversation not found' });
   const rows = db.prepare('SELECT * FROM messages WHERE conversation_id=? ORDER BY created_at ASC LIMIT 500').all(request.params.conversationId) as Record<string, unknown>[];
-  response.json({ messages: rows.map(serializeMessage) });
+  response.json({
+    conversationCreatedAt: conversation.created_at,
+    callUnlocks: callUnlockStatus(conversation.created_at),
+    messages: rows.map(serializeMessage),
+  });
 });
 
 api.post('/conversations/:conversationId/messages', (request, response) => {
@@ -388,8 +791,33 @@ api.post('/conversations/:conversationId/messages/:messageId/view', (request, re
   response.json({ text: reveal.text, metadata: reveal.metadata, image: reveal.image });
 });
 
+api.get('/reports/categories', (_request, response) => {
+  response.json({ categories: REPORT_CATEGORIES });
+});
+
 api.post('/reports', (request, response) => {
-  const body = parse(z.object({ reportedId: z.string().min(1), conversationId: z.string().optional(), reason: z.string().trim().min(3).max(200) }), request.body, response); if (!body) return;
-  db.prepare('INSERT INTO reports (id, reporter_id, reported_id, conversation_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id('rep'), auth(request).id, body.reportedId, body.conversationId ?? null, body.reason, now());
-  response.status(201).json({ reported: true });
+  const body = parse(z.object({
+    reportedId: z.string().min(1),
+    conversationId: z.string().optional(),
+    category: z.string().trim().min(2).max(100).optional(),
+    reason: z.string().trim().min(2).max(200),
+    details: z.string().trim().max(600).optional(),
+    alsoBlock: z.boolean().optional(),
+  }), request.body, response);
+  if (!body) return;
+  const reporter = auth(request);
+  const category = body.category ?? body.reason;
+  const timestamp = now();
+  const reportId = id('rep');
+  db.transaction(() => {
+    db.prepare('INSERT INTO reports (id, reporter_id, reported_id, conversation_id, category, reason, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(reportId, reporter.id, body.reportedId, body.conversationId ?? null, category, body.reason, body.details ?? '', timestamp);
+    if (body.alsoBlock && body.reportedId !== reporter.id) {
+      db.prepare('INSERT OR IGNORE INTO blocks (user_id, blocked_id, created_at) VALUES (?, ?, ?)').run(reporter.id, body.reportedId, timestamp);
+      db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)').run(reporter.id, body.reportedId, body.reportedId, reporter.id);
+      db.prepare('DELETE FROM friend_requests WHERE (sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)').run(reporter.id, body.reportedId, body.reportedId, reporter.id);
+      db.prepare('UPDATE conversations SET ended_at = ? WHERE ended_at IS NULL AND ((user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?))').run(timestamp, reporter.id, body.reportedId, body.reportedId, reporter.id);
+    }
+  })();
+  response.status(201).json({ reported: true, reportId, blocked: Boolean(body.alsoBlock) });
 });
