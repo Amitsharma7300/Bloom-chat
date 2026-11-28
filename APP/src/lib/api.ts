@@ -21,9 +21,15 @@ import type {
 import type { MatchPreference } from '../components/MatchPreferenceModal';
 
 const TOKEN_KEY = 'bloom_api_token';
+const PRODUCTION_API_URL = 'https://bloom-chatapp.onrender.com';
 type IceServerConfig = { urls: string | string[]; username?: string; credential?: string };
-const configuredUrl = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '');
-const API_ORIGINS = [...new Set([configuredUrl ?? (Platform.OS === 'android' ? 'http://localhost:5000' : 'http://localhost:5000'), ...(Platform.OS === 'android' ? ['http://10.0.2.2:5000', 'http://localhost:5000'] : [])])];
+const configuredUrl = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/$/, '') || undefined;
+const DEV_API_ORIGINS = [
+  ...(configuredUrl ? [configuredUrl] : []),
+  ...(Platform.OS === 'android' ? ['http://localhost:5000', 'http://10.0.2.2:5000'] : ['http://localhost:5000']),
+  PRODUCTION_API_URL,
+];
+const API_ORIGINS = [...new Set(__DEV__ ? DEV_API_ORIGINS : [configuredUrl ?? PRODUCTION_API_URL])];
 let activeApiOrigin = API_ORIGINS[0];
 const realtimeSockets = new Set<WebSocket>();
 const pendingRealtimeEvents: unknown[] = [];
@@ -41,7 +47,9 @@ async function request<T>(path: string, init: RequestInit = {}, requiresAuth = t
   for (const origin of [activeApiOrigin, ...API_ORIGINS.filter((candidate) => candidate !== activeApiOrigin)]) {
     let response: Response;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), path.endsWith('/images') || path.endsWith('/image') || path.endsWith('/view') || path.startsWith('/creator/selfie') || path.startsWith('/creator/otp-photo') ? 40_000 : 8000);
+    const isHeavyUpload = path.endsWith('/images') || path.endsWith('/image') || path.endsWith('/view') || path.startsWith('/creator/selfie') || path.startsWith('/creator/otp-photo');
+    const isRemoteProd = origin.startsWith('https://');
+    const timeout = setTimeout(() => controller.abort(), isHeavyUpload ? 45_000 : isRemoteProd ? 25_000 : 8000);
     try {
       response = await fetch(`${origin}/api/v1${path}`, {
         ...init,
