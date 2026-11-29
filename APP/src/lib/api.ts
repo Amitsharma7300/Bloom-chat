@@ -37,6 +37,7 @@ let activeApiOrigin = API_ORIGINS[0];
 const realtimeSockets = new Set<WebSocket>();
 const pendingRealtimeEvents: unknown[] = [];
 const friendRequestCancelListeners = new Set<(receiverId: string) => void>();
+const friendshipChangeListeners = new Set<(partnerId: string) => void>();
 
 async function getToken() { return Platform.OS === 'web' ? AsyncStorage.getItem(TOKEN_KEY) : SecureStore.getItemAsync(TOKEN_KEY); }
 async function setToken(token: string) { if (Platform.OS === 'web') await AsyncStorage.setItem(TOKEN_KEY, token); else await SecureStore.setItemAsync(TOKEN_KEY, token, { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK }); }
@@ -161,6 +162,10 @@ export async function declineFriendRequest(senderId: string) { return request<nu
 export function onFriendRequestCancelled(listener: (receiverId: string) => void) {
   friendRequestCancelListeners.add(listener);
   return () => { friendRequestCancelListeners.delete(listener); };
+}
+export function onFriendshipChanged(listener: (partnerId: string) => void) {
+  friendshipChangeListeners.add(listener);
+  return () => { friendshipChangeListeners.delete(listener); };
 }
 export async function cancelFriendRequest(receiverId: string) {
   await request<null>(`/friends/${receiverId}`, { method: 'DELETE' });
@@ -310,7 +315,11 @@ export async function getImage(conversationId: string, messageId: string) {
 }
 
 export async function addFriend(partnerId: string) { return request<{ friend: Partner; status: 'pending' | 'friends' }>(`/friends/${partnerId}`, { method: 'POST' }); }
-export async function unfriendUser(partnerId: string) { return request<null>(`/friends/${partnerId}`, { method: 'DELETE' }); }
+export async function unfriendUser(partnerId: string) {
+  const result = await request<null>(`/friends/${partnerId}`, { method: 'DELETE' });
+  friendshipChangeListeners.forEach((listener) => listener(partnerId));
+  return result;
+}
 export async function getLikes() {
   return request<{ sent: import('../types/chat').LikedPerson[]; received: import('../types/chat').LikedPerson[]; mutual: import('../types/chat').LikedPerson[] }>('/likes');
 }

@@ -517,7 +517,8 @@ api.post('/friend-requests/:senderId/accept', (request, response) => {
 
 api.delete('/friend-requests/:senderId', (request, response) => {
   const user = auth(request);
-  db.prepare('DELETE FROM friend_requests WHERE sender_id=? AND receiver_id=?').run(request.params.senderId, user.id);
+  const removed = db.prepare('DELETE FROM friend_requests WHERE sender_id=? AND receiver_id=?').run(request.params.senderId, user.id);
+  if (removed.changes > 0) publishToUser(request.params.senderId, { type: 'friend.request.declined', partnerId: user.id, at: now() });
   response.status(204).end();
 });
 
@@ -528,6 +529,8 @@ api.delete('/friends/:friendId', (request, response) => {
     db.prepare('DELETE FROM friends WHERE user_id = ? AND friend_id = ?').run(request.params.friendId, user.id);
     db.prepare('DELETE FROM friend_requests WHERE (sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)').run(user.id, request.params.friendId, request.params.friendId, user.id);
   })();
+  publishToUser(user.id, { type: 'friend.data.changed', partnerId: request.params.friendId, at: now() });
+  publishToUser(request.params.friendId, { type: 'friend.data.changed', partnerId: user.id, at: now() });
   response.status(204).end();
 });
 
@@ -563,6 +566,8 @@ api.post('/blocks/:blockedId', (request, response) => {
   const activeConversation = db.prepare('SELECT id FROM conversations WHERE ended_at = ? AND ((user_a=? AND user_b=?) OR (user_a=? AND user_b=?)) ORDER BY created_at DESC LIMIT 1').get(timestamp, user.id, blocked.id, blocked.id, user.id) as { id: string } | undefined;
   if (activeConversation) releaseMatch(activeConversation.id);
   publishToUser(blocked.id, { type: 'conversation.blocked', byUserId: user.id, at: timestamp });
+  publishToUser(user.id, { type: 'friend.data.changed', partnerId: blocked.id, at: timestamp });
+  publishToUser(blocked.id, { type: 'friend.data.changed', partnerId: user.id, at: timestamp });
   response.status(204).end();
 });
 

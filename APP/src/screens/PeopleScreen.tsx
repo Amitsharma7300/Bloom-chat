@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from '../components/ThemedPrimitives';
 import { Ionicons } from '../components/ThemedPrimitives';
@@ -10,6 +10,7 @@ import PersonAvatar from '../components/PersonAvatar';
 import UserProfileModal from '../components/UserProfileModal';
 import { flagForCountry } from '../lib/location';
 import type { CallMode } from '../components/CallOverlay.types';
+import * as api from '../lib/api';
 
 interface Props {
   people?: Partner[];
@@ -51,6 +52,10 @@ export default function PeopleScreen({
   const [selected, setSelected] = useState<Partner | null>(null);
   const [requested, setRequested] = useState<string[]>([]);
 
+  useEffect(() => api.onFriendRequestCancelled((receiverId) => {
+    setRequested((current) => current.filter((id) => id !== receiverId));
+  }), []);
+
   const people = useMemo(
     () =>
       sourcePeople.filter((person) => {
@@ -63,11 +68,16 @@ export default function PeopleScreen({
     [filter, query, sourcePeople]
   );
 
-  const toggleRequest = (id: string) => {
+  const toggleRequest = async (id: string) => {
     if (requested.includes(id) || outgoingRequests.includes(id) || approvedFriendIds.includes(id)) return;
     const person = sourcePeople.find((item) => item.id === id);
-    if (person) void onAddFriend?.(person);
-    setRequested((current) => [...current, id]);
+    if (!person) return;
+    try {
+      await onAddFriend?.(person);
+      setRequested((current) => current.includes(id) ? current : [...current, id]);
+    } catch {
+      // Keep the button active when the server did not accept the request.
+    }
   };
 
   return (

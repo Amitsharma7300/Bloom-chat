@@ -89,7 +89,7 @@ export default function UserProfileModal({
       })
       .catch(() => { if (active) setDetail(null); });
     return () => { active = false; };
-  }, [visible, partner?.id]);
+  }, [visible, partner?.id, isFriend, friendPending]);
 
   if (!partner) return null;
 

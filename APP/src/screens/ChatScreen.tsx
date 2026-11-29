@@ -444,14 +444,6 @@ export default function ChatScreen({
       <View style={styles.headerLeft}>
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel={`Report ${partner.name}`}
-          onPress={() => setReportOpen(true)}
-          style={styles.headerButton}
-        >
-          <Ionicons name="flag-outline" size={17} color="#FFFFFF" />
-        </TouchableOpacity>
-        <TouchableOpacity
-          accessibilityRole="button"
           accessibilityLabel="Back"
           onPress={onBack ?? onEnd}
           style={styles.backButton}
@@ -484,6 +476,14 @@ export default function ChatScreen({
               <Ionicons name="lock-closed" size={8} color="#FFFFFF" />
             </View>
           )}
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={`Report ${partner.name}`}
+          onPress={() => setReportOpen(true)}
+          style={styles.headerButton}
+        >
+          <Ionicons name="flag-outline" size={17} color="#FFFFFF" />
         </TouchableOpacity>
         <TouchableOpacity
           accessibilityRole="button"

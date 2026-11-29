@@ -239,6 +239,18 @@ export default function App() {
     void refreshCountsAndUser();
   }, [refreshCountsAndUser]);
 
+  const refreshFriendsAndRequests = useCallback(async () => {
+    const [nextFriends, nextConversations, requests] = await Promise.all([
+      api.getFriends(),
+      api.getConversations(),
+      api.getFriendRequests(),
+    ]);
+    setFriends(nextFriends);
+    setConversations(nextConversations);
+    setIncomingRequests(requests.incoming);
+    setOutgoingRequests(requests.outgoing);
+  }, []);
+
   useEffect(() => {
     if (screen !== 'splash') return;
     let active = true;
@@ -276,9 +288,34 @@ export default function App() {
   }, [navigateTo, refreshData, screen, showError, verifyAds]);
 
   useEffect(() => {
+    if (!user || (screen !== 'chats' && screen !== 'friends')) return;
+    void refreshFriendsAndRequests().catch(showError);
+    const refreshTimer = setInterval(() => {
+      if (AppState.currentState === 'active') void refreshFriendsAndRequests().catch(() => {});
+    }, 15_000);
+    return () => clearInterval(refreshTimer);
+  }, [refreshFriendsAndRequests, screen, showError, user?.id]);
+
+  useEffect(() => api.onFriendshipChanged((partnerId) => {
+    setFriends((current) => current.filter((friend) => friend.id !== partnerId));
+    setConversations((current) => current.filter((conversation) => conversation.partner.id !== partnerId));
+    setOutgoingRequests((current) => current.filter((id) => id !== partnerId));
+    setIncomingRequests((current) => current.filter((request) => request.id !== partnerId));
+    void refreshData().catch(showError);
+  }), [refreshData, showError]);
+
+  useEffect(() => {
     if (!user) return;
     return api.connectRealtime((event) => {
-      if (event.type === 'friend.added' || event.type === 'friend.requested') void refreshData().catch(showError);
+      if (event.type === 'friend.added' || event.type === 'friend.requested' || event.type === 'friend.request.declined' || event.type === 'friend.data.changed') {
+        if (event.partnerId) {
+          setFriends((current) => current.filter((friend) => friend.id !== event.partnerId));
+          setConversations((current) => current.filter((conversation) => conversation.partner.id !== event.partnerId));
+          setOutgoingRequests((current) => current.filter((id) => id !== event.partnerId));
+          setIncomingRequests((current) => current.filter((request) => request.id !== event.partnerId));
+        }
+        void refreshData().catch(showError);
+      }
       if (event.type === 'message.created' && event.message?.conversationId) {
         const conversation = conversationsRef.current.find((item) => item.id === event.message.conversationId);
         const isFriendChat = conversation && friendsRef.current.some((friend) => friend.id === conversation.partner.id);
@@ -380,6 +417,7 @@ export default function App() {
     };
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
+        void refreshData().catch(() => {});
         void reconcileConversations();
         void refreshCountsAndUser();
         void verifyAds('resume').catch(() => {});
@@ -390,7 +428,7 @@ export default function App() {
       if (AppState.currentState === 'active') void reconcileConversations();
     }, 60_000);
     return () => { active = false; subscription.remove(); clearInterval(timer); };
-  }, [user?.id, popPreviousScreen, presentDueAd, verifyAds, refreshCountsAndUser]);
+  }, [user?.id, popPreviousScreen, presentDueAd, verifyAds, refreshCountsAndUser, refreshData]);
 
   const register = useCallback(async (selectedGender: RegisteredGender) => {
     const nextUser = await api.createSession(selectedGender);
@@ -542,12 +580,18 @@ export default function App() {
     try {
       const result = await api.addFriend(person.id);
       if (result.status === 'pending') setOutgoingRequests((current) => current.includes(person.id) ? current : [...current, person.id]);
-      else void refreshData();
-    } catch (error) { showError(error); }
-  }, [refreshData, showError]);
+      else await refreshData();
+    } catch (error) { throw error; }
+  }, [refreshData]);
 
   const acceptFriend = useCallback(async (person: Partner) => {
-    try { await api.acceptFriendRequest(person.id); await refreshData(); }
+    try {
+      const result = await api.acceptFriendRequest(person.id);
+      setFriends((current) => [result.friend, ...current.filter((friend) => friend.id !== result.friend.id)]);
+      setIncomingRequests((current) => current.filter((request) => request.id !== result.friend.id));
+      setFriendsInitialView('Chats');
+      await refreshData();
+    }
     catch (error) { showError(error); }
   }, [refreshData, showError]);
 
@@ -978,8 +1022,10 @@ export default function App() {
                 try {
                   const doNotAsk = await loadGenderDoNotAsk();
                   if (gender && doNotAsk && !user) await register(gender);
-                  const allowed = gender && doNotAsk ? await verifyAds('terms') : await api.checkAdsBeforeRegistration();
-                  setAdWarning(!allowed);
+                  // Legal consent should advance immediately. Ad preflight used to run
+                  // here and could strand the first-run screen when the probe/API was
+                  // unreachable; ad eligibility is checked when the user starts chat.
+                  setAdWarning(false);
                   setReturningGenderCheck(false);
                   setLaunchStep(gender && doNotAsk ? 'start' : 'gender');
                 } catch (error) { showError(error); }
