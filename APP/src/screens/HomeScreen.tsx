@@ -111,7 +111,7 @@ export default function HomeScreen({
           <Text style={styles.heroBody}>
             {premium
               ? 'Random matching is free. Your Bloom Premium unlocks instant audio & video calls.'
-              : 'Text chat is free (Audio at 3m, Video at 5m). Start direct Voice/Video with Premium or Coins.'}
+              : 'Text chat is free (Audio at 1m, Video at 2m). Start direct Voice/Video with Premium or Coins.'}
           </Text>
           <View style={styles.faceStack}>
             {featuredPeople.slice(0, 4).map((person, index) => (

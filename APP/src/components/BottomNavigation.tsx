@@ -1,37 +1,74 @@
 import React from 'react';
 import { StyleSheet } from 'react-native';
-import { Text, TouchableOpacity, View } from './ThemedPrimitives';
+import { LinearGradient, Text, TouchableOpacity, View } from './ThemedPrimitives';
 import { Ionicons } from './ThemedPrimitives';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { palette } from '../constants/theme';
 
-export type BottomTab = 'home' | 'search' | 'friends' | 'chats' | 'profile';
+export type BottomTab = 'home' | 'search' | 'create' | 'chats' | 'profile';
 
-const tabs: { key: BottomTab; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
-  { key: 'home', label: 'Home', icon: 'home' },
-  { key: 'search', label: 'Explore', icon: 'compass-outline' },
-  { key: 'friends', label: 'Friends', icon: 'people-outline' },
-  { key: 'chats', label: 'Chats', icon: 'chatbubbles-outline' },
-  { key: 'profile', label: 'Profile', icon: 'person-outline' },
+const tabs: { key: BottomTab; label: string; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap }[] = [
+  { key: 'home', label: 'Home', icon: 'home-outline', activeIcon: 'home' },
+  { key: 'search', label: 'Explore', icon: 'compass-outline', activeIcon: 'compass' },
+  { key: 'create', label: 'Create', icon: 'add', activeIcon: 'add' },
+  { key: 'chats', label: 'Chats', icon: 'chatbubbles-outline', activeIcon: 'chatbubbles' },
+  { key: 'profile', label: 'Profile', icon: 'person-outline', activeIcon: 'person' },
 ];
 
 export default function BottomNavigation({ active, onSelect }: { active: BottomTab; onSelect: (tab: BottomTab) => void }) {
   const insets = useSafeAreaInsets();
 
-  return <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 7) }]} accessibilityRole="tablist">
-    {tabs.map((tab) => {
-      const selected = active === tab.key;
-      return <TouchableOpacity key={tab.key} accessibilityRole="tab" accessibilityState={{ selected }} accessibilityLabel={tab.label} onPress={() => onSelect(tab.key)} activeOpacity={0.75} style={styles.tab}>
-        <Ionicons name={selected ? (tab.key === 'home' ? 'home' : tab.key === 'search' ? 'compass' : tab.key === 'friends' ? 'people' : tab.key === 'chats' ? 'chatbubbles' : 'person') : tab.icon} size={21} color={selected ? palette.coral : palette.inkMuted} />
-        <Text style={[styles.label, selected && styles.labelSelected]}>{tab.label}</Text>
-      </TouchableOpacity>;
-    })}
-  </View>;
+  return (
+    <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 7) }]} accessibilityRole="tablist">
+      {tabs.map((tab) => {
+        const selected = active === tab.key;
+        if (tab.key === 'create') {
+          return (
+            <TouchableOpacity
+              key={tab.key}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+              accessibilityLabel="Create post"
+              onPress={() => onSelect(tab.key)}
+              activeOpacity={0.82}
+              style={styles.tab}
+            >
+              <LinearGradient
+                colors={selected ? ['#8E1838', '#5B1028'] : ['#F06482', '#A52A4D']}
+                style={styles.plusButton}
+              >
+                <Ionicons name="add" size={24} color="#FFFFFF" />
+              </LinearGradient>
+            </TouchableOpacity>
+          );
+        }
+        return (
+          <TouchableOpacity
+            key={tab.key}
+            accessibilityRole="tab"
+            accessibilityState={{ selected }}
+            accessibilityLabel={tab.label}
+            onPress={() => onSelect(tab.key)}
+            activeOpacity={0.75}
+            style={styles.tab}
+          >
+            <Ionicons
+              name={selected ? tab.activeIcon : tab.icon}
+              size={21}
+              color={selected ? palette.coral : palette.inkMuted}
+            />
+            <Text style={[styles.label, selected && styles.labelSelected]}>{tab.label}</Text>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
   bar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingTop: 8, backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: palette.line },
   tab: { flex: 1, minHeight: 43, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  plusButton: { width: 40, height: 36, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   label: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '700' },
   labelSelected: { color: palette.coral, fontWeight: '900' },
 });

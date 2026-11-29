@@ -18,8 +18,8 @@ import { useKeyboard } from '../lib/useKeyboard';
 import { flagForCountry } from '../lib/location';
 import type { CallMode, CallRequest, IncomingCall } from '../components/CallOverlay.types';
 
-const AUDIO_CALL_UNLOCK_SECONDS = 180; // 3 minutes
-const VIDEO_CALL_UNLOCK_SECONDS = 300; // 5 minutes
+const AUDIO_CALL_UNLOCK_SECONDS = 60; // 1 minute
+const VIDEO_CALL_UNLOCK_SECONDS = 120; // 2 minutes
 
 const ICEBREAKERS = [
   { emoji: '🌍', text: 'If you could teleport anywhere this weekend, where would you go?' },
@@ -206,8 +206,8 @@ export default function ChatScreen({
           event.mode === 'Video' ? 'Video Call Locked' : 'Audio Call Locked',
           event.error ||
             (event.mode === 'Video'
-              ? 'Video calls unlock after 5 minutes of chatting, or upgrade to Premium to call immediately.'
-              : 'Audio calls unlock after 3 minutes of chatting, or upgrade to Premium to call immediately.'),
+              ? 'Video calls unlock after 2 minutes of chatting, or upgrade to Premium to call immediately.'
+              : 'Audio calls unlock after 1 minute of chatting, or upgrade to Premium to call immediately.'),
           [
             { text: 'Keep Chatting', style: 'cancel' },
             { text: 'Get Premium', onPress: () => onPremium?.() },
@@ -342,8 +342,8 @@ export default function ChatScreen({
   const requestCall = (callMode: CallMode) => {
     if (callMode === 'Voice' && !audioUnlocked) {
       Alert.alert(
-        'Audio Call Unlocks After 3 Minutes',
-        `Free accounts unlock Audio Call after 3 minutes of chatting (${formatTimer(audioRemaining)} left). Upgrade to Bloom Premium to call immediately without waiting!`,
+        'Audio Call Unlocks After 1 Minute',
+        `Free accounts unlock Audio Call after 1 minute of chatting (${formatTimer(audioRemaining)} left). Upgrade to Bloom Premium to call immediately without waiting!`,
         [
           { text: 'Keep Chatting', style: 'cancel' },
           { text: 'Get Premium', onPress: () => onPremium?.() },
@@ -353,8 +353,8 @@ export default function ChatScreen({
     }
     if (callMode === 'Video' && !videoUnlocked) {
       Alert.alert(
-        'Video Call Unlocks After 5 Minutes',
-        `Free accounts unlock Video Call after 5 minutes of chatting (${formatTimer(videoRemaining)} left). Upgrade to Bloom Premium to call immediately without waiting!`,
+        'Video Call Unlocks After 2 Minutes',
+        `Free accounts unlock Video Call after 2 minutes of chatting (${formatTimer(videoRemaining)} left). Upgrade to Bloom Premium to call immediately without waiting!`,
         [
           { text: 'Keep Chatting', style: 'cancel' },
           { text: 'Get Premium', onPress: () => onPremium?.() },
@@ -363,6 +363,25 @@ export default function ChatScreen({
       return;
     }
     setCallRequest({ id: Date.now(), mode: callMode });
+  };
+
+  const showCallOptions = () => {
+    Alert.alert('Choose a call type', 'How would you like to call?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Voice call', onPress: () => requestCall('Voice') },
+      { text: 'Video call', onPress: () => requestCall('Video') },
+    ]);
+  };
+
+  const confirmBlockPartner = () => {
+    Alert.alert(
+      `Block ${partner.name}?`,
+      'They will no longer be able to chat, mail, or match with you. You can unblock them anytime in Blocked Users.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Block', style: 'destructive', onPress: () => { void onBlock?.(); } },
+      ]
+    );
   };
 
   const shareItem = (label: string, type: ChatMessage['type'] = 'text') => {
@@ -402,13 +421,12 @@ export default function ChatScreen({
       <View style={styles.headerActions}>
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel={audioUnlocked ? 'Start a voice call' : `Voice call unlocks in ${formatTimer(audioRemaining)}`}
-          accessibilityState={{ disabled: !audioUnlocked }}
-          onPress={() => requestCall('Voice')}
-          style={[styles.headerButton, !audioUnlocked && styles.headerButtonLocked]}
+          accessibilityLabel="Choose voice or video call"
+          onPress={showCallOptions}
+          style={[styles.headerButton, !audioUnlocked && !videoUnlocked && styles.headerButtonLocked]}
         >
-          <Ionicons name={audioUnlocked ? 'call-outline' : 'call-outline'} size={17} color={audioUnlocked ? '#FFFFFF' : 'rgba(255,255,255,0.45)'} />
-          {!audioUnlocked && (
+          <Ionicons name="call-outline" size={17} color={audioUnlocked || videoUnlocked ? '#FFFFFF' : 'rgba(255,255,255,0.45)'} />
+          {!audioUnlocked && !videoUnlocked && (
             <View style={styles.lockBadge}>
               <Ionicons name="lock-closed" size={8} color="#FFFFFF" />
             </View>
@@ -416,17 +434,11 @@ export default function ChatScreen({
         </TouchableOpacity>
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel={videoUnlocked ? 'Start a video call' : `Video call unlocks in ${formatTimer(videoRemaining)}`}
-          accessibilityState={{ disabled: !videoUnlocked }}
-          onPress={() => requestCall('Video')}
-          style={[styles.headerButton, !videoUnlocked && styles.headerButtonLocked]}
+          accessibilityLabel={`Block ${partner.name}`}
+          onPress={confirmBlockPartner}
+          style={styles.headerButton}
         >
-          <Ionicons name="videocam-outline" size={17} color={videoUnlocked ? '#FFFFFF' : 'rgba(255,255,255,0.45)'} />
-          {!videoUnlocked && (
-            <View style={styles.lockBadge}>
-              <Ionicons name="lock-closed" size={8} color="#FFFFFF" />
-            </View>
-          )}
+          <Ionicons name="ban-outline" size={17} color={palette.danger} />
         </TouchableOpacity>
         <TouchableOpacity onPress={() => setReportOpen(true)} style={styles.headerButton}>
           <Ionicons name="shield-outline" size={17} color="#FFFFFF" />

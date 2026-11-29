@@ -115,23 +115,23 @@ try {
   const voiceLockedPromise = nextWsEvent(wsA, (e) => e.type === 'call.locked');
   wsA.send(JSON.stringify({ type: 'call.invite', conversationId: matchRes.conversationId, targetUserId: userB.user.id, payload: { callId: 'c1', mode: 'Voice' } }));
   const voiceLocked = await voiceLockedPromise;
-  ensure(voiceLocked.mode === 'Voice' && voiceLocked.remainingSeconds > 0, 'Audio call was not locked before 3 minutes');
+  ensure(voiceLocked.mode === 'Voice' && voiceLocked.remainingSeconds > 0, 'Audio call was not locked before 1 minute');
 
-  // Backdate conversation by 3m15s -> Audio unlocks, Video still locked
-  db.prepare('UPDATE conversations SET created_at=? WHERE id=?').run(new Date(Date.now() - 195_000).toISOString(), matchRes.conversationId);
+  // Backdate conversation by 1m15s -> Audio unlocks, Video still locked
+  db.prepare('UPDATE conversations SET created_at=? WHERE id=?').run(new Date(Date.now() - 75_000).toISOString(), matchRes.conversationId);
   const voiceRelayedPromise = nextWsEvent(wsB, (e) => e.type === 'call.invite' && e.payload?.callId === 'c2');
   wsA.send(JSON.stringify({ type: 'call.invite', conversationId: matchRes.conversationId, targetUserId: userB.user.id, payload: { callId: 'c2', mode: 'Voice' } }));
-  ensure((await voiceRelayedPromise).payload.mode === 'Voice', 'Audio call did not unlock after 3 minutes');
+  ensure((await voiceRelayedPromise).payload.mode === 'Voice', 'Audio call did not unlock after 1 minute');
 
   const videoLockedPromise = nextWsEvent(wsA, (e) => e.type === 'call.locked' && e.mode === 'Video');
   wsA.send(JSON.stringify({ type: 'call.invite', conversationId: matchRes.conversationId, targetUserId: userB.user.id, payload: { callId: 'c3', mode: 'Video' } }));
-  ensure((await videoLockedPromise).remainingSeconds > 0, 'Video call was not locked before 5 minutes');
+  ensure((await videoLockedPromise).remainingSeconds > 0, 'Video call was not locked before 2 minutes');
 
-  // Backdate conversation by 5m15s -> Video unlocks
-  db.prepare('UPDATE conversations SET created_at=? WHERE id=?').run(new Date(Date.now() - 315_000).toISOString(), matchRes.conversationId);
+  // Backdate conversation by 2m15s -> Video unlocks
+  db.prepare('UPDATE conversations SET created_at=? WHERE id=?').run(new Date(Date.now() - 135_000).toISOString(), matchRes.conversationId);
   const videoRelayedPromise = nextWsEvent(wsB, (e) => e.type === 'call.invite' && e.payload?.callId === 'c4');
   wsA.send(JSON.stringify({ type: 'call.invite', conversationId: matchRes.conversationId, targetUserId: userB.user.id, payload: { callId: 'c4', mode: 'Video' } }));
-  ensure((await videoRelayedPromise).payload.mode === 'Video', 'Video call did not unlock after 5 minutes');
+  ensure((await videoRelayedPromise).payload.mode === 'Video', 'Video call did not unlock after 2 minutes');
 
   await req(`/api/v1/matches/${matchRes.conversationId}/end`, 'POST', undefined, authA);
 

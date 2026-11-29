@@ -20,9 +20,11 @@ import FaqScreen from './src/screens/FaqScreen';
 import WalletScreen from './src/screens/WalletScreen';
 import LikedScreen from './src/screens/LikedScreen';
 import ReviewScreen from './src/screens/ReviewScreen';
+import ComingSoonScreen from './src/screens/ComingSoonScreen';
 import { EndChatScreen, NotificationsScreen } from './src/screens/UtilityScreens';
 import LaunchFlow, { LaunchStep } from './src/components/LaunchFlow';
 import MatchPreferenceModal, { MatchPreference } from './src/components/MatchPreferenceModal';
+import BloomingMatchOverlay from './src/components/BloomingMatchOverlay';
 import MenuDrawer, { MenuDestination } from './src/components/MenuDrawer';
 import BottomNavigation, { BottomTab } from './src/components/BottomNavigation';
 import { ConversationSummary, Partner, SessionUser } from './src/types/chat';
@@ -52,6 +54,7 @@ type Screen =
   | 'end'
   | 'friends'
   | 'chats'
+  | 'create'
   | 'search'
   | 'suggestions'
   | 'nearby'
@@ -79,7 +82,7 @@ function previewParam(name: string) {
 function initialScreen(): Screen {
   const preview = previewParam('preview');
   const allowed: Screen[] = [
-    'home', 'matching', 'chat', 'end', 'friends', 'chats', 'search', 'suggestions',
+    'home', 'matching', 'chat', 'end', 'friends', 'chats', 'create', 'search', 'suggestions',
     'nearby', 'dating', 'history', 'liked', 'review', 'mailbox', 'creator_mailbox', 'blocked', 'faqs', 'wallet',
     'settings', 'notifications',
   ];
@@ -108,6 +111,7 @@ export default function App() {
   const [preference, setPreference] = useState<MatchPreference>('Random');
   const [requestedMode, setRequestedMode] = useState<ChatMode>('Text');
   const [preferenceOpen, setPreferenceOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [adWarning, setAdWarning] = useState(false);
   const [adChecking, setAdChecking] = useState(false);
@@ -121,6 +125,7 @@ export default function App() {
   const [directCallUnlocked, setDirectCallUnlocked] = useState<CallMode | null>(null);
 
   const screenRef = useRef(screen);
+  const searchingRef = useRef(searching);
   const historyRef = useRef<Screen[]>([]);
   const lastBackPressRef = useRef<number>(0);
   const lastHomeRedirectRef = useRef<number>(0);
@@ -129,6 +134,7 @@ export default function App() {
   const incomingCallHandling = useRef<string | null>(null);
   const adAttempting = useRef(false);
   screenRef.current = screen;
+  searchingRef.current = searching;
   friendsRef.current = friends;
   conversationIdRef.current = conversationId;
 
@@ -277,11 +283,13 @@ export default function App() {
         setConversationId(null);
         conversationIdRef.current = null;
         setConversationCreatedAt(undefined);
-        navigateTo('matching', { replace: true });
+        popPreviousScreen('home');
+        searchingRef.current = true;
+        setSearching(true);
       }
       if (event.type === 'match.invite' && event.conversationId && !(screenRef.current === 'chat' && conversationIdRef.current === event.conversationId)) {
         const matchedConversationId = String(event.conversationId);
-        if (screenRef.current !== 'matching') { void api.endMatch(matchedConversationId).catch(showError); return; }
+        if (!searchingRef.current && screenRef.current !== 'matching') { void api.endMatch(matchedConversationId).catch(showError); return; }
         void api.getConversations().then((items) => {
           const conversation = items.find((item) => item.id === matchedConversationId);
           if (!conversation || (screenRef.current === 'chat' && conversationIdRef.current === matchedConversationId)) return;
@@ -294,7 +302,9 @@ export default function App() {
           setConversationCreatedAt(conversation.createdAt ?? event.createdAt ?? new Date().toISOString());
           setIncomingCall(null);
           setIncomingConversationId(null);
-          navigateTo('chat', { replace: true });
+          searchingRef.current = false;
+          setSearching(false);
+          navigateTo('chat');
         }).catch(showError);
       }
       if (event.type === 'call.invite' && event.conversationId && event.fromUserId && !(screenRef.current === 'chat' && conversationIdRef.current === event.conversationId)) {
@@ -369,21 +379,23 @@ export default function App() {
     setPeople((current) => current.filter((item) => item.id !== person.id));
     setPartner(person);
     setRandomChat(true);
+    searchingRef.current = false;
+    setSearching(false);
     if (requestedMode === 'Voice' || requestedMode === 'Video') {
       if (user?.premium || directCallUnlocked === requestedMode || directCallUnlocked === 'Video') {
         setPendingCallMode(requestedMode);
       }
     }
-    navigateTo('chat', { replace: true });
+    navigateTo('chat');
   }, [directCallUnlocked, navigateTo, requestedMode, user?.premium]);
 
   const findMatch = useCallback(async (): Promise<Partner | null> => {
     const result = await api.createMatch(preference, requestedMode);
     if ('waiting' in result) {
-      if (screenRef.current !== 'matching') void api.leaveMatchQueue().catch(showError);
+      if (!searchingRef.current && screenRef.current !== 'matching') void api.leaveMatchQueue().catch(showError);
       return null;
     }
-    if (screenRef.current !== 'matching') {
+    if (!searchingRef.current && screenRef.current !== 'matching') {
       if (screenRef.current !== 'chat' || conversationIdRef.current !== result.conversationId) void api.endMatch(result.conversationId).catch(showError);
       return null;
     }
@@ -395,8 +407,10 @@ export default function App() {
   }, [preference, requestedMode, showError]);
 
   const cancelMatching = useCallback(() => {
+    searchingRef.current = false;
+    setSearching(false);
     void api.leaveMatchQueue().catch(showError);
-    popPreviousScreen('home');
+    if (screenRef.current === 'matching') popPreviousScreen('home');
   }, [popPreviousScreen, showError]);
 
   const startMatching = useCallback((selected: MatchPreference) => {
@@ -406,10 +420,12 @@ export default function App() {
         if (!(await verifyAds('start_chat'))) return;
         setPreference(selected);
         setPreferenceOpen(false);
-        navigateTo('matching');
+        // Stay on the SAME screen and show the in-place blooming logo animation!
+        searchingRef.current = true;
+        setSearching(true);
       } catch (error) { showError(error); }
     })();
-  }, [navigateTo, presentDueAd, showError, verifyAds]);
+  }, [presentDueAd, showError, verifyAds]);
 
   const endCurrentMatch = useCallback(async () => {
     if (conversationId && randomChat) {
@@ -425,13 +441,16 @@ export default function App() {
       setConversationId(null);
       conversationIdRef.current = null;
       setConversationCreatedAt(undefined);
+      popPreviousScreen('home');
       try {
-        if (await verifyAds('start_chat')) navigateTo('matching', { replace: true });
-        else popPreviousScreen('home');
+        if (await verifyAds('start_chat')) {
+          searchingRef.current = true;
+          setSearching(true);
+        }
       }
-      catch (error) { showError(error); popPreviousScreen('home'); }
+      catch (error) { showError(error); }
     })();
-  }, [endCurrentMatch, navigateTo, popPreviousScreen, showError, verifyAds]);
+  }, [endCurrentMatch, popPreviousScreen, showError, verifyAds]);
 
   const openFriendChat = useCallback(async (person: Partner, initialCallMode?: CallMode) => {
     try {
@@ -449,8 +468,8 @@ export default function App() {
           const secs = remaining % 60;
           const timeLeft = `${mins}:${String(secs).padStart(2, '0')}`;
           Alert.alert(
-            initialCallMode === 'Video' ? 'Video Call — 5 Min Chat or Premium' : 'Audio Call — 3 Min Chat or Premium',
-            `Free users unlock ${initialCallMode === 'Video' ? 'Video' : 'Audio'} Call after ${initialCallMode === 'Video' ? '5' : '3'} minutes of chatting (${timeLeft} remaining). Upgrade to Bloom Premium to call immediately without waiting.`,
+            initialCallMode === 'Video' ? 'Video Call — 2 Min Chat or Premium' : 'Audio Call — 1 Min Chat or Premium',
+            `Free users unlock ${initialCallMode === 'Video' ? 'Video' : 'Audio'} Call after ${initialCallMode === 'Video' ? '2 minutes' : '1 minute'} of chatting (${timeLeft} remaining). Upgrade to Bloom Premium to call immediately without waiting.`,
             [
               {
                 text: 'Open Text Chat',
@@ -537,6 +556,10 @@ export default function App() {
       setPreferenceOpen(false);
       return true;
     }
+    if (searchingRef.current) {
+      cancelMatching();
+      return true;
+    }
     if (adWarning) {
       return true;
     }
@@ -619,7 +642,7 @@ export default function App() {
       return true;
     }
     return false;
-  }, [adWarning, endCurrentMatch, finishPlans, launchStep, menuOpen, navigateTo, popPreviousScreen, preferenceOpen, randomChat, showError]);
+  }, [adWarning, cancelMatching, endCurrentMatch, finishPlans, launchStep, menuOpen, navigateTo, popPreviousScreen, preferenceOpen, randomChat, showError]);
 
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
@@ -634,10 +657,11 @@ export default function App() {
   }, []);
 
   const navigateMenu = async (destination: MenuDestination) => {
-    navigateTo(destination);
+    const target: Screen = destination === 'friends' ? 'chats' : destination;
+    navigateTo(target);
     try {
-      if (destination === 'friends' || destination === 'chats') await refreshData();
-      if (destination === 'search' || destination === 'suggestions') setPeople(await api.getPeople());
+      if (target === 'chats') await refreshData();
+      if (target === 'search' || target === 'suggestions') setPeople(await api.getPeople());
     } catch (error) { showError(error); }
   };
 
@@ -683,8 +707,8 @@ export default function App() {
     />
   );
   else if (screen === 'end' && partner) content = <EndChatScreen partner={partner} conversationId={conversationId ?? undefined} onNext={nextMatch} onBack={handleBack} onHome={goHome} onBlock={blockPartner} />;
-  else if (screen === 'friends') content = <FriendsScreen key="friends" initialView="Friends" premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={handleBack} onOpenChat={openFriendChat} onOpenBlocked={() => navigateTo('blocked')} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'chats') content = <FriendsScreen key="chats" initialView="Chats" premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={handleBack} onOpenChat={openFriendChat} onOpenBlocked={() => navigateTo('blocked')} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'chats' || screen === 'friends') content = <FriendsScreen key="chats-unified" initialView="Chats" premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={handleBack} onOpenChat={openFriendChat} onOpenBlocked={() => navigateTo('blocked')} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'create') content = <ComingSoonScreen onBack={handleBack} />;
   else if (screen === 'search') content = <PeopleScreen key="search" title="Explore" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'suggestions') content = <PeopleScreen key="suggestions" title="Add New Friend" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'nearby' && user) content = <NearbyScreen user={user} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onUserUpdate={setUser} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
@@ -728,6 +752,8 @@ export default function App() {
         setIncomingCall(null);
         setIncomingConversationId(null);
         setPreferenceOpen(false);
+        searchingRef.current = false;
+        setSearching(false);
         setMenuOpen(false);
         setReturningGenderCheck(false);
         navigateTo('home', { reset: true });
@@ -796,10 +822,10 @@ export default function App() {
           return;
         }
         const cost = mode === 'Video' ? 20 : 10;
-        const waitMins = mode === 'Video' ? 5 : 3;
+        const waitText = mode === 'Video' ? '2 minutes' : '1 minute';
         Alert.alert(
           `Direct ${mode} Call`,
-          `Text chat is free (${mode === 'Video' ? 'Video' : 'Audio'} unlocks after ${waitMins} minutes of chatting). To start a Direct ${mode} Call right away, use ${cost} Coins (balance: ${coins} Coins) or upgrade to Bloom Premium.`,
+          `Text chat is free (${mode === 'Video' ? 'Video' : 'Audio'} unlocks after ${waitText} of chatting). To start a Direct ${mode} Call right away, use ${cost} Coins (balance: ${coins} Coins) or upgrade to Bloom Premium.`,
           [
             {
               text: coins >= cost ? `Use ${cost} Coins` : `Get Coins (${cost} needed)`,
@@ -853,14 +879,14 @@ export default function App() {
 
   const dark = screen === 'splash' || screen === 'matching';
   const navigationScreens: Screen[] = [
-    'home', 'friends', 'chats', 'search', 'suggestions', 'nearby', 'dating',
+    'home', 'friends', 'chats', 'create', 'search', 'suggestions', 'nearby', 'dating',
     'history', 'liked', 'review', 'mailbox', 'creator_mailbox', 'blocked', 'faqs', 'wallet',
     'settings', 'profile', 'creator', 'notifications',
   ];
   const showNavigation = Boolean(user && !launchStep && navigationScreens.includes(screen));
   const activeTab: BottomTab =
-    screen === 'friends' ? 'friends'
-      : screen === 'chats' ? 'chats'
+    screen === 'create' ? 'create'
+      : screen === 'chats' || screen === 'friends' ? 'chats'
         : screen === 'search' || screen === 'suggestions' || screen === 'nearby' || screen === 'dating' || screen === 'liked' ? 'search'
           : screen === 'profile' || screen === 'settings' || screen === 'creator' || screen === 'wallet' || screen === 'mailbox' || screen === 'creator_mailbox' || screen === 'blocked' || screen === 'faqs' || screen === 'history' || screen === 'review' ? 'profile'
             : 'home';
@@ -869,6 +895,7 @@ export default function App() {
     setMenuOpen(false);
     if (tab === 'home') { goHome(); return; }
     if (tab === 'profile') { navigateTo('profile'); return; }
+    if (tab === 'create') { navigateTo('create'); return; }
     void navigateMenu(tab as MenuDestination);
   };
 
@@ -933,6 +960,15 @@ export default function App() {
               onSelect={startMatching}
               onSubscribe={() => openPlans('upgrade')}
               onSpendPoints={startMatching}
+            />
+
+            <BloomingMatchOverlay
+              visible={searching && launchStep === null}
+              mode={requestedMode}
+              preference={preference}
+              onFindMatch={findMatch}
+              onCancel={cancelMatching}
+              onMatch={matchFound}
             />
 
             <MenuDrawer

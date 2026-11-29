@@ -221,7 +221,7 @@ export default function LaunchFlow({
                 <Text style={styles.body}>Premium is a preview. Purchases stay disabled until verified store billing is connected.</Text>
                 <View style={styles.benefits}>
                   {[
-                    ['call', 'Instant audio & video calls (no 3m/5m wait)'],
+                    ['call', 'Instant audio & video calls (no 1m/2m wait)'],
                     ['time', 'Full Match History archive'],
                     ['location', 'Exact profile locations (with consent)'],
                     ['options', 'Male & female match filters'],

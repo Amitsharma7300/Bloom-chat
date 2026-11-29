@@ -4,8 +4,8 @@ import { CHAT_LIFETIME_MS, db, deleteExpiredChats, id, now } from './database.js
 import { userFromToken } from './auth.js';
 import { isPremium, type UserRow } from './domain.js';
 
-export const AUDIO_CALL_UNLOCK_SECONDS = 180; // 3 minutes
-export const VIDEO_CALL_UNLOCK_SECONDS = 300; // 5 minutes
+export const AUDIO_CALL_UNLOCK_SECONDS = 60; // 1 minute
+export const VIDEO_CALL_UNLOCK_SECONDS = 120; // 2 minutes
 
 export function hasActiveCoinCallUnlock(userId: string | undefined, mode: 'Voice' | 'Video'): boolean {
   if (!userId) return false;
@@ -135,7 +135,7 @@ export function attachRealtime(server: Server) {
               mode: 'Video',
               remainingSeconds: unlocks.videoRemainingSeconds,
               premiumRequiredForImmediate: true,
-              error: `Video calls unlock after 5 minutes of chatting (${unlocks.videoRemainingSeconds}s left), or upgrade to Premium to call immediately.`,
+              error: `Video calls unlock after 2 minutes of chatting (${unlocks.videoRemainingSeconds}s left), or upgrade to Premium to call immediately.`,
               at: now(),
             }));
             return;
@@ -147,7 +147,7 @@ export function attachRealtime(server: Server) {
               mode: 'Voice',
               remainingSeconds: unlocks.audioRemainingSeconds,
               premiumRequiredForImmediate: true,
-              error: `Audio calls unlock after 3 minutes of chatting (${unlocks.audioRemainingSeconds}s left), or upgrade to Premium to call immediately.`,
+              error: `Audio calls unlock after 1 minute of chatting (${unlocks.audioRemainingSeconds}s left), or upgrade to Premium to call immediately.`,
               at: now(),
             }));
             return;
