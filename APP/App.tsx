@@ -42,6 +42,7 @@ import * as api from './src/lib/api';
 import { AppearanceProvider } from './src/components/ThemedPrimitives';
 import KeyboardSafeView from './src/components/KeyboardSafeView';
 import AdBlockWarning from './src/components/AdBlockWarning';
+import ModernAlertHost from './src/components/ModernAlertHost';
 import { showDueAd } from './src/lib/ads';
 import { useKeyboard } from './src/lib/useKeyboard';
 
@@ -117,6 +118,7 @@ export default function App() {
   const [adWarning, setAdWarning] = useState(false);
   const [adChecking, setAdChecking] = useState(false);
   const [partner, setPartner] = useState<Partner | null>(null);
+  const [strangerLeft, setStrangerLeft] = useState(false);
   const [randomChat, setRandomChat] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [conversationCreatedAt, setConversationCreatedAt] = useState<string | undefined>(undefined);
@@ -132,6 +134,7 @@ export default function App() {
   const lastBackPressRef = useRef<number>(0);
   const lastHomeRedirectRef = useRef<number>(0);
   const friendsRef = useRef(friends);
+  const randomChatRef = useRef(randomChat);
   const conversationsRef = useRef(conversations);
   const conversationIdRef = useRef(conversationId);
   const incomingCallHandling = useRef<string | null>(null);
@@ -139,6 +142,7 @@ export default function App() {
   screenRef.current = screen;
   searchingRef.current = searching;
   friendsRef.current = friends;
+  randomChatRef.current = randomChat;
   conversationsRef.current = conversations;
   conversationIdRef.current = conversationId;
 
@@ -295,18 +299,21 @@ export default function App() {
       if (event.type === 'conversation.expired' && event.conversationId) {
         setConversations((current) => current.filter((item) => item.id !== event.conversationId));
         if (event.conversationId === conversationIdRef.current && screenRef.current === 'chat') {
-          setRandomChat(false); setPartner(null); setConversationId(null); conversationIdRef.current = null; setConversationCreatedAt(undefined); popPreviousScreen('home');
+          if (randomChatRef.current) {
+            setRandomChat(false);
+            setStrangerLeft(true);
+          } else {
+            setRandomChat(false); setPartner(null); setConversationId(null); conversationIdRef.current = null; setConversationCreatedAt(undefined); popPreviousScreen('home');
+          }
         }
       }
       if (event.type === 'match.ended' && event.conversationId === conversationIdRef.current && screenRef.current === 'chat') {
-        setRandomChat(false);
-        setPartner(null);
-        setConversationId(null);
-        conversationIdRef.current = null;
-        setConversationCreatedAt(undefined);
-        popPreviousScreen('home');
-        searchingRef.current = true;
-        setSearching(true);
+        if (randomChatRef.current) {
+          setRandomChat(false);
+          setStrangerLeft(true);
+          searchingRef.current = false;
+          setSearching(false);
+        }
       }
       if (event.type === 'match.invite' && event.conversationId && !(screenRef.current === 'chat' && conversationIdRef.current === event.conversationId)) {
         const matchedConversationId = String(event.conversationId);
@@ -399,6 +406,7 @@ export default function App() {
   const matchFound = useCallback((person: Partner) => {
     setPeople((current) => current.filter((item) => item.id !== person.id));
     setPartner(person);
+    setStrangerLeft(false);
     setRandomChat(true);
     searchingRef.current = false;
     nextSearchFromChat.current = false;
@@ -436,6 +444,7 @@ export default function App() {
     if (nextSearchFromChat.current) {
       nextSearchFromChat.current = false;
       setRandomChat(false);
+      setStrangerLeft(false);
       setPartner(null);
       setConversationId(null);
       conversationIdRef.current = null;
@@ -468,6 +477,7 @@ export default function App() {
   const nextMatch = useCallback(() => {
     void (async () => {
       nextSearchFromChat.current = true;
+      setStrangerLeft(false);
       searchingRef.current = false;
       setSearching(true);
       try {
@@ -716,7 +726,9 @@ export default function App() {
       currentUserAvatar={user.avatar}
       currentUserGender={user.gender}
       mode="Text"
+      randomMatch={randomChat}
       searchingNext={searching && nextSearchFromChat.current}
+      strangerLeft={strangerLeft}
       matchingMode={requestedMode}
       matchPreference={preference}
       onFindNextMatch={findMatch}
@@ -741,6 +753,7 @@ export default function App() {
       onBack={handleBack}
       onEnd={() => { navigateTo('end', { replace: true }); void endCurrentMatch(); }}
       onNext={nextMatch}
+      onStartChat={nextMatch}
     />
   );
   else if (screen === 'end' && partner) content = <EndChatScreen partner={partner} conversationId={conversationId ?? undefined} onNext={nextMatch} onBack={handleBack} onHome={goHome} onBlock={blockPartner} />;
@@ -954,6 +967,7 @@ export default function App() {
             <StatusBar style={dark || user?.theme === 'dark' ? 'light' : 'dark'} />
             {content}
             {showNavigation && !keyboard.visible && <BottomNavigation active={activeTab} unreadChats={unreadChatCount} onSelect={selectTab} />}
+            <ModernAlertHost />
 
             <LaunchFlow
               step={launchStep}

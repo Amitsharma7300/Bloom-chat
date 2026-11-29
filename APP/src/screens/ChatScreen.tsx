@@ -12,6 +12,7 @@ import * as api from '../lib/api';
 import PersonAvatar from '../components/PersonAvatar';
 import CallOverlay from '../components/CallOverlay';
 import UserProfileModal from '../components/UserProfileModal';
+import ReportModal from '../components/ReportModal';
 import { useScreenProtection } from '../lib/screenProtection';
 import { useKeyboard } from '../lib/useKeyboard';
 import { flagForCountry } from '../lib/location';
@@ -54,7 +55,9 @@ interface Props {
   currentUserAvatar?: string;
   currentUserGender: Gender;
   mode: ChatMode;
+  randomMatch?: boolean;
   searchingNext: boolean;
+  strangerLeft: boolean;
   matchingMode: ChatMode;
   matchPreference: MatchPreference;
   onFindNextMatch: () => Promise<Partner | null>;
@@ -79,6 +82,7 @@ interface Props {
   onBack?: () => void;
   onEnd: () => void;
   onNext: () => void;
+  onStartChat: () => void;
 }
 type Sheet = 'icebreaker' | 'media' | null;
 
@@ -97,7 +101,9 @@ export default function ChatScreen({
   currentUserAvatar,
   currentUserGender,
   mode,
+  randomMatch = false,
   searchingNext,
+  strangerLeft,
   matchingMode,
   matchPreference,
   onFindNextMatch,
@@ -122,6 +128,7 @@ export default function ChatScreen({
   onBack,
   onEnd,
   onNext,
+  onStartChat,
 }: Props) {
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboard();
@@ -139,6 +146,7 @@ export default function ChatScreen({
   const [sending, setSending] = useState(false);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [icebreakerOptions, setIcebreakerOptions] = useState(ICEBREAKERS);
   const [micOn, setMicOn] = useState(true);
   const [cameraOn, setCameraOn] = useState(true);
@@ -285,6 +293,7 @@ export default function ChatScreen({
   };
 
   const send = () => {
+    if (searchingNext || strangerLeft) return;
     const value = input.trim();
     if (!value || sending) return;
     setInput('');
@@ -435,6 +444,14 @@ export default function ChatScreen({
       <View style={styles.headerLeft}>
         <TouchableOpacity
           accessibilityRole="button"
+          accessibilityLabel={`Report ${partner.name}`}
+          onPress={() => setReportOpen(true)}
+          style={styles.headerButton}
+        >
+          <Ionicons name="flag-outline" size={17} color="#FFFFFF" />
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityRole="button"
           accessibilityLabel="Back"
           onPress={onBack ?? onEnd}
           style={styles.backButton}
@@ -489,28 +506,17 @@ export default function ChatScreen({
         {header}
       </LinearGradient>
 
-      {searchingNext ? (
-        <View style={styles.inlineSearch}>
-          <BloomingMatchOverlay
-            visible
-            mode={matchingMode}
-            preference={matchPreference}
-            onFindMatch={onFindNextMatch}
-            onCancel={onCancelNextSearch}
-            onMatch={onNextMatchFound}
-          />
-        </View>
-      ) : mode === 'Text' ? (
+      {mode === 'Text' ? (
         <>
-          <View style={styles.matchBanner}>
-            <Ionicons name="flower-outline" size={14} color={palette.coral} />
-            <Text style={styles.matchText}>
-              Connected for <Text style={{ fontWeight: '900' }}>{topic}</Text>
-            </Text>
-          </View>
+          {!randomMatch && !searchingNext && !strangerLeft && (
+            <View style={styles.matchBanner}>
+              <Ionicons name="flower-outline" size={14} color={palette.coral} />
+              <Text style={styles.matchText}>Connected for <Text style={{ fontWeight: '900' }}>{topic}</Text></Text>
+            </View>
+          )}
 
           {/* Call Unlock Progress Banner (Free accounts only; hidden for active Premium) */}
-          {!premium && (!audioUnlocked || !videoUnlocked) && (
+          {!searchingNext && !strangerLeft && !premium && (!audioUnlocked || !videoUnlocked) && (
             <TouchableOpacity activeOpacity={0.85} onPress={onPremium} style={styles.callTimerBar}>
               <Ionicons name="time-outline" size={14} color={palette.violet} />
               <Text style={styles.callTimerText}>
@@ -522,17 +528,39 @@ export default function ChatScreen({
           )}
 
 
-          <ScrollView
-            ref={scrollRef}
-            style={styles.messages}
-            contentContainerStyle={styles.messagesContent}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="interactive"
-            onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
-            showsVerticalScrollIndicator={false}
-          >
-            <Text style={styles.today}>TODAY</Text>
-            {messages.map((message) => (
+          {searchingNext ? (
+            <View style={[styles.messages, styles.searchingMessages]}>
+              <BloomingMatchOverlay
+                visible
+                mode={matchingMode}
+                preference={matchPreference}
+                onFindMatch={onFindNextMatch}
+                onCancel={onCancelNextSearch}
+                onMatch={onNextMatchFound}
+              />
+            </View>
+          ) : strangerLeft ? (
+            <View style={[styles.messages, styles.leftNoticeWrap]}>
+              <View style={styles.leftNotice}>
+                <Ionicons name="person-remove-outline" size={27} color={palette.coral} />
+                <Text style={styles.leftNoticeTitle}>The stranger has left the chat</Text>
+                <TouchableOpacity onPress={onStartChat} style={styles.startChatButton}>
+                  <Text style={styles.startChatText}>Start the chat</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : (
+            <ScrollView
+              ref={scrollRef}
+              style={styles.messages}
+              contentContainerStyle={styles.messagesContent}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="interactive"
+              onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={styles.today}>TODAY</Text>
+              {messages.map((message) => (
               <TouchableOpacity
                 disabled={!message.oneView || message.mine || Boolean(message.viewedAt)}
                 onPress={() => openOneView(message)}
@@ -543,9 +571,9 @@ export default function ChatScreen({
                 {message.mine ? (
                   <LinearGradient colors={['#B64664', '#7D1534']} style={[styles.bubble, styles.mineBubble]}>
                     {message.type === 'image' && !message.oneView && <PhotoPreview conversationId={conversationId} messageId={message.id} />}
-                    <Text style={styles.mineText}>
-                      {message.oneView ? (message.viewedAt ? 'One View opened' : 'One View photo or message sent') : message.text}
-                    </Text>
+                    {(message.oneView || message.type !== 'image') && <Text style={styles.mineText}>
+                      {message.oneView ? (message.viewedAt ? 'One View opened' : 'One View photo sent') : message.text}
+                    </Text>}
                     <View style={styles.meta}>
                       <Text style={styles.mineTime}>{message.time}</Text>
                       <Ionicons name="checkmark-done" size={13} color="rgba(255,255,255,0.75)" />
@@ -554,27 +582,28 @@ export default function ChatScreen({
                 ) : (
                   <View style={[styles.bubble, styles.theirBubble]}>
                     {message.type === 'image' && !message.oneView && <PhotoPreview conversationId={conversationId} messageId={message.id} />}
-                    <Text style={styles.theirText}>
+                    {(message.oneView || message.type !== 'image') && <Text style={styles.theirText}>
                       {message.oneView ? (message.viewedAt ? 'One View opened' : 'Tap to view once') : message.text}
-                    </Text>
+                    </Text>}
                     <Text style={styles.theirTime}>{message.time}</Text>
                   </View>
                 )}
               </TouchableOpacity>
-            ))}
+              ))}
 
-            {partnerTyping && (
+              {partnerTyping && (
               <View style={[styles.messageRow, styles.theirRow]}>
                 <PersonAvatar avatar={partner.avatar} gender={partner.gender} style={styles.tinyAvatar} />
                 <View style={styles.typing}>
                   <Text style={styles.typingText}>{partner.name} is typing…</Text>
                 </View>
               </View>
-            )}
-          </ScrollView>
+              )}
+            </ScrollView>
+          )}
 
           <View style={styles.nextBar}>
-            <TouchableOpacity onPress={onNext} style={styles.nextButton}>
+            <TouchableOpacity disabled={searchingNext} onPress={onNext} style={[styles.nextButton, searchingNext && { opacity: 0.5 }]}>
               <Ionicons name="shuffle" size={16} color={palette.coral} />
               <Text style={styles.nextText}>Next person</Text>
             </TouchableOpacity>
@@ -584,12 +613,13 @@ export default function ChatScreen({
           </View>
 
           <View style={[styles.composer, { paddingBottom: keyboard.visible ? 8 : Math.max(insets.bottom, 9) }]}>
-            <TouchableOpacity onPress={() => setSheet('media')} style={styles.add}>
+            <TouchableOpacity disabled={searchingNext || strangerLeft} onPress={() => setSheet('media')} style={styles.add}>
               <Ionicons name="add" size={24} color={palette.coral} />
             </TouchableOpacity>
             <TouchableOpacity
               accessibilityRole="button"
               accessibilityLabel="Open icebreakers"
+              disabled={searchingNext || strangerLeft}
               onPress={() => setSheet('icebreaker')}
               style={styles.composerIcon}
             >
@@ -599,6 +629,7 @@ export default function ChatScreen({
               accessibilityRole="switch"
               accessibilityState={{ checked: oneView }}
               accessibilityLabel="One View"
+              disabled={searchingNext || strangerLeft}
               onPress={() => setOneView(!oneView)}
               style={{ padding: 5 }}
             >
@@ -608,7 +639,8 @@ export default function ChatScreen({
               <TextInput
                 value={input}
                 onChangeText={handleInputChange}
-                placeholder={oneView ? 'One View message...' : `Message ${partner.name}...`}
+                editable={!searchingNext && !strangerLeft}
+                placeholder={searchingNext ? 'Searching for your next chat…' : strangerLeft ? 'Chat ended' : oneView ? 'One View message...' : `Message ${partner.name}...`}
                 placeholderTextColor={palette.inkMuted}
                 style={styles.input}
                 onSubmitEditing={send}
@@ -616,7 +648,7 @@ export default function ChatScreen({
               />
               <Ionicons name="happy-outline" size={20} color={palette.inkMuted} />
             </View>
-            <TouchableOpacity disabled={sending} onPress={send} style={[styles.send, sending && { opacity: 0.5 }]}>
+            <TouchableOpacity disabled={sending || searchingNext || strangerLeft} onPress={send} style={[styles.send, (sending || searchingNext || strangerLeft) && { opacity: 0.5 }]}>
               <Ionicons name="send" size={18} color="#FFFFFF" />
             </TouchableOpacity>
           </View>
@@ -820,6 +852,18 @@ export default function ChatScreen({
         request={callRequest}
         incoming={incomingCall ?? null}
         onClose={closeCall}
+        onReport={() => setReportOpen(true)}
+        onBlock={confirmBlockPartner}
+      />
+      <ReportModal
+        visible={reportOpen}
+        reportedId={partner.id}
+        reportedName={partner.name}
+        conversationId={conversationId}
+        onClose={() => setReportOpen(false)}
+        onSubmitted={(alsoBlocked) => {
+          if (alsoBlocked) void onBlock?.();
+        }}
       />
     </View>
   );
@@ -864,7 +908,12 @@ const styles = StyleSheet.create({
   oneViewClose: { backgroundColor: palette.coral, paddingHorizontal: 20, paddingVertical: 13, borderRadius: 18, marginTop: 22 },
   oneViewCloseText: { color: '#FFFFFF', fontWeight: '800' },
   screen: { flex: 1, backgroundColor: palette.canvas },
-  inlineSearch: { flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden', backgroundColor: palette.canvas },
+  searchingMessages: { position: 'relative', overflow: 'hidden', backgroundColor: palette.canvas },
+  leftNoticeWrap: { alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: palette.canvas },
+  leftNotice: { width: '100%', maxWidth: 330, alignItems: 'center', gap: 14, padding: 16 },
+  leftNoticeTitle: { color: palette.ink, fontSize: 16, fontWeight: '900', textAlign: 'center' },
+  startChatButton: { minHeight: 42, paddingHorizontal: 24, borderRadius: 22, backgroundColor: palette.coral, alignItems: 'center', justifyContent: 'center' },
+  startChatText: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
   top: { backgroundColor: palette.night },
   header: { minHeight: 74, paddingHorizontal: 10, paddingBottom: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
   headerLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },

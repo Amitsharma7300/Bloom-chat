@@ -63,6 +63,19 @@ function newBloomId() {
   throw new Error('Unable to allocate a Bloom ID');
 }
 
+const NAME_ADJECTIVES = ['Bright', 'Kind', 'Calm', 'Golden', 'Gentle', 'Merry', 'Brave', 'Sunny', 'Clever', 'Warm', 'Quiet', 'Lucky', 'Cosmic', 'Velvet', 'Silver', 'Happy', 'Free', 'Curious', 'Dreamy', 'Noble', 'Fresh', 'Hidden', 'Radiant', 'Wild', 'Soft', 'Magic', 'Witty', 'Honest', 'Tender', 'Open', 'Lively', 'Patient', 'Cheerful', 'Steady', 'Jolly', 'Vivid', 'Friendly', 'Fearless', 'Charming', 'Peaceful'];
+const NAME_NOUNS = ['River', 'Meadow', 'Harbor', 'Willow', 'Comet', 'Cedar', 'Robin', 'Lantern', 'Dawn', 'Ocean', 'Sparrow', 'Garden', 'Maple', 'Breeze', 'Clover', 'Beacon', 'Summit', 'Pebble', 'Orchid', 'Panda', 'Canyon', 'Aurora', 'Voyager', 'Monarch', 'Cloud', 'Forest', 'Horizon', 'Otter', 'Juniper', 'Marigold', 'Compass', 'Songbird', 'Skylark', 'Meadowlark', 'Firefly', 'Seashell', 'Daybreak', 'Starling', 'Bluebird', 'Wildflower'];
+
+function newDisplayName() {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const adjective = NAME_ADJECTIVES[crypto.randomInt(NAME_ADJECTIVES.length)];
+    const noun = NAME_NOUNS[crypto.randomInt(NAME_NOUNS.length)];
+    const candidate = `${adjective} ${noun}`;
+    if (!db.prepare('SELECT 1 FROM users WHERE lower(name)=lower(?)').get(candidate)) return candidate;
+  }
+  return `Kind River ${crypto.randomInt(1000, 10000)}`;
+}
+
 function serializeMessage(row: Record<string, unknown>) {
   return { id: row.id, conversationId: row.conversation_id, senderId: row.sender_id, type: row.type, text: row.text, metadata: JSON.parse(String(row.metadata)), oneView: Boolean(row.one_view), viewedAt: row.viewed_at, createdAt: row.created_at };
 }
@@ -78,7 +91,7 @@ api.post('/sessions', (request, response) => {
   const userId = id('usr');
   const timestamp = now();
   const bloomId = newBloomId();
-  const name = body.name ?? `Bloom ${bloomId.slice(-4)}`;
+  const name = body.name ?? newDisplayName();
   const avatar = `bloom-avatar://${body.gender.toLowerCase()}/${body.gender === 'Other' ? 0 : Number.parseInt(userId.slice(-1), 16) % 2}`;
   db.prepare(`INSERT INTO users (id, token_hash, bloom_id, name, avatar, gender, interests, points, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, '[]', 120, ?, ?)`)
     .run(userId, tokenHash(rawToken), bloomId, name, avatar, body.gender, timestamp, timestamp);

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, StyleSheet } from 'react-native';
 import { Ionicons, LinearGradient, Text, TouchableOpacity, View } from './ThemedPrimitives';
 import { palette } from '../constants/theme';
@@ -29,6 +29,7 @@ export default function BloomingMatchOverlay({
   onCancel,
   onMatch,
 }: Props) {
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const fade = useRef(new Animated.Value(0)).current;
   const bloom = useRef(new Animated.Value(0)).current;
   const spin = useRef(new Animated.Value(0)).current;
@@ -37,6 +38,7 @@ export default function BloomingMatchOverlay({
 
   useEffect(() => {
     if (!visible) {
+      setElapsedSeconds(0);
       fade.setValue(0);
       bloom.setValue(0);
       spin.setValue(0);
@@ -102,6 +104,8 @@ export default function BloomingMatchOverlay({
     const r2 = makeRipple(ripple2, 950);
     r1.start();
     r2.start();
+    setElapsedSeconds(0);
+    const elapsedTimer = setInterval(() => setElapsedSeconds((seconds) => seconds + 1), 1000);
 
     let stopped = false;
     let busy = false;
@@ -131,6 +135,7 @@ export default function BloomingMatchOverlay({
       spinLoop.stop();
       r1.stop();
       r2.stop();
+      clearInterval(elapsedTimer);
       clearInterval(retry);
     };
   }, [bloom, fade, onFindMatch, onMatch, ripple1, ripple2, spin, visible]);
@@ -141,6 +146,7 @@ export default function BloomingMatchOverlay({
   const petalSpread = bloom.interpolate({ inputRange: [0, 1], outputRange: [-11, -30] });
   const petalScale = bloom.interpolate({ inputRange: [0, 1], outputRange: [0.62, 1.06] });
   const centerScale = bloom.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1.12] });
+  const elapsedLabel = `${Math.floor(elapsedSeconds / 60)}:${String(elapsedSeconds % 60).padStart(2, '0')}`;
   return (
     <Animated.View style={[styles.backdrop, { opacity: fade }]} pointerEvents="auto">
       <View style={styles.card}>
@@ -191,6 +197,10 @@ export default function BloomingMatchOverlay({
           </Animated.View>
         </View>
 
+        <View style={styles.searchElapsed}>
+          <View style={styles.searchDot} />
+          <Text style={styles.searchElapsedText}>Searching for someone online · {elapsedLabel}</Text>
+        </View>
         <TouchableOpacity accessibilityRole="button" onPress={onCancel} style={styles.cancelBtn}>
           <Text style={styles.cancelText}>Cancel search</Text>
         </TouchableOpacity>
@@ -321,11 +331,12 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     height: 44,
     borderRadius: 22,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: palette.line,
+    backgroundColor: palette.coral,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cancelText: { color: palette.inkSoft, fontSize: 12, fontWeight: '800' },
+  searchElapsed: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, marginTop: 8, marginBottom: 10 },
+  searchDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: palette.mint },
+  searchElapsedText: { color: palette.inkMuted, fontSize: 10, fontWeight: '700' },
+  cancelText: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
 });

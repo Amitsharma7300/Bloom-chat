@@ -12,6 +12,7 @@ import type { CallMode, CallOverlayProps } from './CallOverlay.types';
 let RTCIceCandidate: any;
 let RTCPeerConnection: any;
 let RTCSessionDescription: any;
+let RTCMediaStream: any;
 let RTCViewComponent: any;
 let mediaDevices: any;
 let webrtcAvailable = false;
@@ -22,6 +23,7 @@ try {
     RTCIceCandidate = webrtc.RTCIceCandidate;
     RTCPeerConnection = webrtc.RTCPeerConnection;
     RTCSessionDescription = webrtc.RTCSessionDescription;
+    RTCMediaStream = webrtc.MediaStream;
     RTCViewComponent = webrtc.RTCView;
     mediaDevices = webrtc.mediaDevices;
     webrtc.registerGlobals();
@@ -47,6 +49,8 @@ export default function CallOverlay({
   request,
   incoming,
   onClose,
+  onReport,
+  onBlock,
 }: CallOverlayProps) {
   const insets = useSafeAreaInsets();
   const [phase, setPhase] = useState<CallPhase>('idle');
@@ -137,7 +141,8 @@ export default function CallOverlay({
     for (const track of tracks) {
       if (track.kind === 'audio') track.enabled = !mutedRef.current;
       if (track.kind === 'video') track.enabled = cameraEnabledRef.current;
-      const sender = senders.find((item: any) => item.track?.kind === track.kind);
+      const sender = senders.find((item: any) => item.track?.kind === track.kind) ??
+        peer.getTransceivers?.().find((item: any) => !item.sender.track && item.receiver?.track?.kind === track.kind)?.sender;
       if (sender) await sender.replaceTrack(track);
       else peer.addTrack(track, stream);
     }
@@ -200,16 +205,28 @@ export default function CallOverlay({
       const iceServers = await getIceServers().catch(() => [{ urls: 'stun:stun.l.google.com:19302' }]);
       const peer = new RTCPeerConnection({ iceServers });
       peerRef.current = peer;
-      stream.getTracks().forEach((track: any) => peer.addTrack(track, stream));
+      stream.getTracks().forEach((track: any) => {
+        const sender = peer.addTrack(track, stream);
+        if (track.kind === 'video' && sender?.getParameters && sender?.setParameters) {
+          const parameters = sender.getParameters();
+          parameters.encodings = parameters.encodings?.length ? parameters.encodings : [{}];
+          parameters.encodings[0].maxBitrate = 2_500_000;
+          parameters.encodings[0].maxFramerate = 24;
+          void sender.setParameters(parameters).catch(() => {});
+        }
+      });
       peer.onicecandidate = (event: any) => {
         if (event.candidate) emit('call.ice', { candidate: event.candidate.toJSON() });
       };
       peer.ontrack = (event: any) => {
-        const streamFromEvent = event.streams?.[0];
-        if (streamFromEvent) {
-          remoteRef.current = streamFromEvent;
-          setRemoteStream(streamFromEvent);
+        let streamFromEvent = event.streams?.[0] ?? remoteRef.current;
+        if (!streamFromEvent && RTCMediaStream) streamFromEvent = new RTCMediaStream();
+        if (!streamFromEvent) return;
+        if (!event.streams?.[0] && event.track && !streamFromEvent.getTracks?.().some((track: any) => track.id === event.track.id)) {
+          streamFromEvent.addTrack(event.track);
         }
+        remoteRef.current = streamFromEvent;
+        setRemoteStream(streamFromEvent);
       };
       peer.onconnectionstatechange = () => {
         if (peer.connectionState === 'connected') setCallPhase('connected');
@@ -679,11 +696,19 @@ export default function CallOverlay({
               </View>
             )}
           </View>
-          {isVideo && (
-            <TouchableOpacity accessibilityLabel="Switch camera" onPress={flipCamera} style={styles.headerCircle}>
-              <Ionicons name="camera-reverse-outline" size={21} color="#FFFFFF" />
+          <View style={styles.headerActions}>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Report ${partner.name}`} onPress={onReport} style={styles.headerCircle}>
+              <Ionicons name="flag-outline" size={18} color="#FFFFFF" />
             </TouchableOpacity>
-          )}
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Block ${partner.name}`} onPress={onBlock} style={styles.headerCircle}>
+              <Ionicons name="ban-outline" size={18} color="#FF8BA5" />
+            </TouchableOpacity>
+            {isVideo && (
+              <TouchableOpacity accessibilityLabel="Switch camera" onPress={flipCamera} style={styles.headerCircle}>
+                <Ionicons name="camera-reverse-outline" size={21} color="#FFFFFF" />
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
 
         {/* ── FLOATING WHATSAPP-STYLE PICTURE-IN-PICTURE SELF CAMERA (zOrder = 1) ── */}
@@ -869,6 +894,7 @@ const styles = StyleSheet.create({
   routeBadgeText: { color: '#E8F7F1', fontSize: 11, fontWeight: '800' },
 
   callHeader: { paddingHorizontal: 18, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', zIndex: 10 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   headerLeft: { flex: 1, alignItems: 'flex-start', gap: 6 },
   securePill: { flexDirection: 'row', gap: 6, alignItems: 'center', backgroundColor: 'rgba(18,8,15,0.62)', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16 },
   secureText: { color: '#FFFFFF', fontSize: 10.5, fontWeight: '800' },

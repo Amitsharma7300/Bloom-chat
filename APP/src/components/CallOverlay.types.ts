@@ -13,4 +13,6 @@ export interface CallOverlayProps {
   request: CallRequest | null;
   incoming?: IncomingCall | null;
   onClose: () => void;
+  onReport?: () => void;
+  onBlock?: () => void;
 }
