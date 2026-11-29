@@ -102,6 +102,8 @@ export default function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [people, setPeople] = useState<Partner[]>([]);
   const [friends, setFriends] = useState<Partner[]>([]);
+  const [friendsInitialView, setFriendsInitialView] = useState<'Chats' | 'Requests'>('Chats');
+  const [likedInitialTab, setLikedInitialTab] = useState<'sent' | 'received' | 'mutual'>('sent');
   const [incomingRequests, setIncomingRequests] = useState<Partner[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<string[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -126,6 +128,7 @@ export default function App() {
 
   const screenRef = useRef(screen);
   const searchingRef = useRef(searching);
+  const nextSearchFromChat = useRef(false);
   const historyRef = useRef<Screen[]>([]);
   const lastBackPressRef = useRef<number>(0);
   const lastHomeRedirectRef = useRef<number>(0);
@@ -380,6 +383,7 @@ export default function App() {
     setPartner(person);
     setRandomChat(true);
     searchingRef.current = false;
+    nextSearchFromChat.current = false;
     setSearching(false);
     if (requestedMode === 'Voice' || requestedMode === 'Video') {
       if (user?.premium || directCallUnlocked === requestedMode || directCallUnlocked === 'Video') {
@@ -410,8 +414,11 @@ export default function App() {
     searchingRef.current = false;
     setSearching(false);
     void api.leaveMatchQueue().catch(showError);
-    if (screenRef.current === 'matching') popPreviousScreen('home');
-  }, [popPreviousScreen, showError]);
+    if (nextSearchFromChat.current) {
+      nextSearchFromChat.current = false;
+      navigateTo('home', { reset: true });
+    } else if (screenRef.current === 'matching') popPreviousScreen('home');
+  }, [navigateTo, popPreviousScreen, showError]);
 
   const startMatching = useCallback((selected: MatchPreference) => {
     void (async () => {
@@ -441,7 +448,7 @@ export default function App() {
       setConversationId(null);
       conversationIdRef.current = null;
       setConversationCreatedAt(undefined);
-      popPreviousScreen('home');
+      nextSearchFromChat.current = true;
       try {
         if (await verifyAds('start_chat')) {
           searchingRef.current = true;
@@ -450,7 +457,7 @@ export default function App() {
       }
       catch (error) { showError(error); }
     })();
-  }, [endCurrentMatch, popPreviousScreen, showError, verifyAds]);
+  }, [endCurrentMatch, showError, verifyAds]);
 
   const openFriendChat = useCallback(async (person: Partner, initialCallMode?: CallMode) => {
     try {
@@ -658,6 +665,7 @@ export default function App() {
 
   const navigateMenu = async (destination: MenuDestination) => {
     const target: Screen = destination === 'friends' ? 'chats' : destination;
+    if (target === 'chats') setFriendsInitialView('Chats');
     navigateTo(target);
     try {
       if (target === 'chats') await refreshData();
@@ -707,14 +715,14 @@ export default function App() {
     />
   );
   else if (screen === 'end' && partner) content = <EndChatScreen partner={partner} conversationId={conversationId ?? undefined} onNext={nextMatch} onBack={handleBack} onHome={goHome} onBlock={blockPartner} />;
-  else if (screen === 'chats' || screen === 'friends') content = <FriendsScreen key="chats-unified" initialView="Chats" premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={handleBack} onOpenChat={openFriendChat} onOpenBlocked={() => navigateTo('blocked')} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'chats' || screen === 'friends') content = <FriendsScreen key={`chats-unified-${friendsInitialView}`} initialView={friendsInitialView} premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={handleBack} onOpenChat={openFriendChat} onOpenBlocked={() => navigateTo('blocked')} onAddFriend={addFriend} onUnfriend={(person) => { setFriends((current) => current.filter((item) => item.id !== person.id)); setConversations((current) => current.filter((item) => item.partner.id !== person.id)); }} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'create') content = <ComingSoonScreen onBack={handleBack} />;
   else if (screen === 'search') content = <PeopleScreen key="search" title="Explore" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'suggestions') content = <PeopleScreen key="suggestions" title="Add New Friend" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'nearby' && user) content = <NearbyScreen user={user} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onUserUpdate={setUser} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'dating') content = <DatingCardsScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'history') content = <MatchHistoryScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onUpgradePremium={() => openPlans('upgrade')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'liked') content = <LikedScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'liked') content = <LikedScreen key={`liked-${likedInitialTab}`} initialTab={likedInitialTab} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'review') content = <ReviewScreen onBack={handleBack} />;
   else if (screen === 'mailbox') content = <MailboxScreen key="mailbox-general" initialMailbox="general" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onOpenCreator={() => navigateTo('creator')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'creator_mailbox') content = <MailboxScreen key="mailbox-creator" initialMailbox="creator" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onOpenCreator={() => navigateTo('creator')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
@@ -791,6 +799,15 @@ export default function App() {
     <NotificationsScreen
       onBack={handleBack}
       onAllRead={() => setUnreadNotifications(0)}
+      premium={premium}
+      onOpenRequests={() => { setFriendsInitialView('Requests'); navigateTo('chats'); void refreshData().catch(showError); }}
+      onOpenLikes={() => { setLikedInitialTab('received'); navigateTo('liked'); }}
+      onAddFriend={addFriend}
+      onUnfriend={(person) => { setFriends((current) => current.filter((item) => item.id !== person.id)); }}
+      onOpenChat={openFriendChat}
+      onBlock={blockPartner}
+      onUpgradePremium={() => openPlans('upgrade')}
+      onCoinsSent={() => { void refreshCountsAndUser(); }}
     />
   );
   else content = (

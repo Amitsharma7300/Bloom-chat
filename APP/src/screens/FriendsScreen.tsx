@@ -18,12 +18,13 @@ interface Props {
   onUpgradePremium?: () => void;
   onCoinsSent?: () => void;
   premium?: boolean;
-  initialView?: 'Chats' | 'Friends' | 'Requests';
+  initialView?: 'Chats' | 'Requests';
   people?: Partner[];
   requests?: Partner[];
   conversations?: ConversationSummary[];
   onAcceptRequest?: (person: Partner) => void;
   onDeclineRequest?: (person: Partner) => void;
+  onUnfriend?: (person: Partner) => void | Promise<void>;
 }
 
 function relativeTime(value?: string) {
@@ -51,21 +52,25 @@ export default function FriendsScreen({
   conversations = [],
   onAcceptRequest,
   onDeclineRequest,
+  onUnfriend,
 }: Props) {
   const insets = useSafeAreaInsets();
   const [view, setView] = useState<'Chats' | 'Friends' | 'Requests'>(initialView);
   const [query, setQuery] = useState('');
   const [selectedProfile, setSelectedProfile] = useState<Partner | null>(null);
   const search = query.trim().toLowerCase();
-  const chatItems = conversations.filter((item) => item.partner.name.toLowerCase().includes(search));
+  const conversationByFriend = new Map(conversations.map((item) => [item.partner.id, item]));
+  const chatItems = people
+    .filter((person) => person.name.toLowerCase().includes(search))
+    .map((person) => {
+      const conversation = conversationByFriend.get(person.id);
+      return { id: conversation?.id ?? person.id, partner: person, lastMessage: conversation?.lastMessage ?? null, updatedAt: conversation?.updatedAt ?? '' };
+    })
+    .sort((a, b) => (b.updatedAt ? new Date(b.updatedAt).getTime() : 0) - (a.updatedAt ? new Date(a.updatedAt).getTime() : 0));
   const shown = people.filter((person) => person.name.toLowerCase().includes(search));
   const shownRequests = requests.filter((person) => person.name.toLowerCase().includes(search));
-  const emptyTitle = view === 'Chats' ? 'No chats yet' : view === 'Friends' ? 'No friends yet' : 'No friend requests';
-  const emptyText = view === 'Chats'
-    ? 'Accept a friend request to keep a conversation here.'
-    : view === 'Friends'
-      ? 'Send a request; they appear here after accepting.'
-      : 'New requests will appear here when someone adds you.';
+  const emptyTitle = view === 'Chats' ? 'No chats yet' : 'No friend requests';
+  const emptyText = view === 'Chats' ? 'Accept a friend request to keep a conversation here.' : 'New requests will appear here when someone adds you.';
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top + 14 }]}>
@@ -92,7 +97,7 @@ export default function FriendsScreen({
       </View>
 
       <View style={styles.tabs}>
-        {(['Chats', 'Friends', 'Requests'] as const).map((item) => (
+        {(['Chats', 'Requests'] as const).map((item) => (
           <TouchableOpacity key={item} onPress={() => setView(item)} style={[styles.tab, view === item && styles.tabActive]}>
             <Text style={[styles.tabText, view === item && styles.tabTextActive]}>{item}</Text>
             {item === 'Requests' && requests.length > 0 && (
@@ -112,7 +117,7 @@ export default function FriendsScreen({
       <ScrollView
         contentContainerStyle={[
           styles.list,
-          ((view === 'Chats' && !chatItems.length) || (view === 'Friends' && !shown.length) || (view === 'Requests' && !shownRequests.length)) && styles.emptyList,
+          ((view === 'Chats' && !chatItems.length) || (view === 'Requests' && !shownRequests.length)) && styles.emptyList,
         ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -202,6 +207,7 @@ export default function FriendsScreen({
         onBlock={onBlock}
         onUpgradePremium={onUpgradePremium}
         onCoinsSent={onCoinsSent}
+        onUnfriend={onUnfriend}
       />
     </View>
   );

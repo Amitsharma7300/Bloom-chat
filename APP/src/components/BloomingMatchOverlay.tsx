@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, StyleSheet } from 'react-native';
 import { Ionicons, LinearGradient, Text, TouchableOpacity, View } from './ThemedPrimitives';
-import { palette, shadow } from '../constants/theme';
+import { palette } from '../constants/theme';
 import type { ChatMode, Partner } from '../types/chat';
 import type { MatchPreference } from './MatchPreferenceModal';
 
@@ -25,14 +25,10 @@ const PETALS = [
 
 export default function BloomingMatchOverlay({
   visible,
-  mode,
-  preference,
   onFindMatch,
   onCancel,
   onMatch,
 }: Props) {
-  const [elapsed, setElapsed] = useState(1);
-
   const fade = useRef(new Animated.Value(0)).current;
   const bloom = useRef(new Animated.Value(0)).current;
   const spin = useRef(new Animated.Value(0)).current;
@@ -41,7 +37,6 @@ export default function BloomingMatchOverlay({
 
   useEffect(() => {
     if (!visible) {
-      setElapsed(1);
       fade.setValue(0);
       bloom.setValue(0);
       spin.setValue(0);
@@ -108,7 +103,6 @@ export default function BloomingMatchOverlay({
     r1.start();
     r2.start();
 
-    const clock = setInterval(() => setElapsed((x) => x + 1), 1000);
     let stopped = false;
     let busy = false;
 
@@ -137,7 +131,6 @@ export default function BloomingMatchOverlay({
       spinLoop.stop();
       r1.stop();
       r2.stop();
-      clearInterval(clock);
       clearInterval(retry);
     };
   }, [bloom, fade, onFindMatch, onMatch, ripple1, ripple2, spin, visible]);
@@ -148,22 +141,9 @@ export default function BloomingMatchOverlay({
   const petalSpread = bloom.interpolate({ inputRange: [0, 1], outputRange: [-11, -30] });
   const petalScale = bloom.interpolate({ inputRange: [0, 1], outputRange: [0.62, 1.06] });
   const centerScale = bloom.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1.12] });
-  const modeIcon: keyof typeof Ionicons.glyphMap =
-    mode === 'Video' ? 'videocam' : mode === 'Voice' ? 'call' : 'chatbubble-ellipses';
-
   return (
     <Animated.View style={[styles.backdrop, { opacity: fade }]} pointerEvents="auto">
       <View style={styles.card}>
-        <View style={styles.topRow}>
-          <View style={styles.modePill}>
-            <Ionicons name={modeIcon} size={13} color={palette.coral} />
-            <Text style={styles.modeText}>{mode} · {preference}</Text>
-          </View>
-          <TouchableOpacity accessibilityLabel="Cancel search" onPress={onCancel} style={styles.closeBtn}>
-            <Ionicons name="close" size={18} color={palette.ink} />
-          </TouchableOpacity>
-        </View>
-
         {/* Animated Blooming Bloom Logo */}
         <View style={styles.bloomStage}>
           <Animated.View
@@ -211,14 +191,6 @@ export default function BloomingMatchOverlay({
           </Animated.View>
         </View>
 
-        <Text style={styles.title}>Finding someone awesome...</Text>
-        <Text style={styles.subtitle}>Stay right here — your match is blooming now.</Text>
-
-        <View style={styles.livePill}>
-          <View style={styles.liveDot} />
-          <Text style={styles.liveText}>Searching live • {elapsed}s</Text>
-        </View>
-
         <TouchableOpacity accessibilityRole="button" onPress={onCancel} style={styles.cancelBtn}>
           <Text style={styles.cancelText}>Cancel search</Text>
         </TouchableOpacity>
@@ -230,24 +202,22 @@ export default function BloomingMatchOverlay({
 const styles = StyleSheet.create({
   backdrop: {
     ...(StyleSheet.absoluteFill as object),
-    backgroundColor: 'rgba(26, 8, 17, 0.46)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 22,
+    backgroundColor: palette.canvas,
+    alignItems: 'stretch',
+    justifyContent: 'flex-start',
     zIndex: 50,
   },
   card: {
+    flex: 1,
     width: '100%',
-    maxWidth: 348,
+    maxWidth: '100%',
     backgroundColor: palette.canvas,
-    borderRadius: 30,
+    borderRadius: 0,
     paddingHorizontal: 20,
-    paddingTop: 16,
-    paddingBottom: 18,
+    paddingTop: 58,
+    paddingBottom: 32,
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: palette.line,
-    ...shadow.card,
+    justifyContent: 'center',
   },
   topRow: {
     alignSelf: 'stretch',

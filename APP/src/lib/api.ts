@@ -295,6 +295,7 @@ export async function getImage(conversationId: string, messageId: string) {
 }
 
 export async function addFriend(partnerId: string) { return request<{ friend: Partner; status: 'pending' | 'friends' }>(`/friends/${partnerId}`, { method: 'POST' }); }
+export async function unfriendUser(partnerId: string) { return request<null>(`/friends/${partnerId}`, { method: 'DELETE' }); }
 export async function getLikes() {
   return request<{ sent: import('../types/chat').LikedPerson[]; received: import('../types/chat').LikedPerson[]; mutual: import('../types/chat').LikedPerson[] }>('/likes');
 }

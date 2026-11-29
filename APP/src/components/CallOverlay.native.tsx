@@ -67,6 +67,8 @@ export default function CallOverlay({
 
   const phaseRef = useRef<CallPhase>('idle');
   const modeRef = useRef<CallMode>('Voice');
+  const mutedRef = useRef(false);
+  const cameraEnabledRef = useRef(true);
   const callIdRef = useRef<string | null>(null);
   const peerRef = useRef<any>(null);
   const localRef = useRef<any>(null);
@@ -120,8 +122,36 @@ export default function CallOverlay({
     localRef.current = stream;
     setLocalStream(stream);
     setCameraEnabled(true);
+    cameraEnabledRef.current = true;
     setFacingFront(true);
     return stream;
+  }, []);
+
+  const syncLocalMedia = useCallback(async (callMode: CallMode, peer: any) => {
+    const stream = await mediaDevices.getUserMedia({
+      audio: true,
+      video: callMode === 'Video' ? { facingMode: 'user', width: 1280, height: 720, frameRate: 24 } : false,
+    });
+    const senders = peer.getSenders();
+    const tracks = stream.getTracks();
+    for (const track of tracks) {
+      if (track.kind === 'audio') track.enabled = !mutedRef.current;
+      if (track.kind === 'video') track.enabled = cameraEnabledRef.current;
+      const sender = senders.find((item: any) => item.track?.kind === track.kind);
+      if (sender) await sender.replaceTrack(track);
+      else peer.addTrack(track, stream);
+    }
+    if (callMode === 'Voice') {
+      for (const sender of senders) {
+        if (sender.track?.kind === 'video') await sender.replaceTrack(null);
+      }
+    }
+    localRef.current?.getTracks().forEach((track: any) => track.stop());
+    localRef.current = stream;
+    setLocalStream(stream);
+    if (callMode === 'Video') setFacingFront(true);
+    setCameraEnabled(true);
+    cameraEnabledRef.current = true;
   }, []);
 
   const cleanup = useCallback(() => {
@@ -138,7 +168,9 @@ export default function CallOverlay({
     setLocalStream(null);
     setRemoteStream(null);
     setMuted(false);
+    mutedRef.current = false;
     setCameraEnabled(true);
+    cameraEnabledRef.current = true;
     setFacingFront(true);
     setActiveAudioRoute('earpiece');
     setBluetoothAvailable(false);
@@ -264,12 +296,20 @@ export default function CallOverlay({
       if (signal.type === 'call.offer') {
         try {
           const peer = peerRef.current ?? (await createPeer(modeRef.current));
+          const nextMode: CallMode = payload.mode === 'Video' ? 'Video' : payload.mode === 'Voice' ? 'Voice' : modeRef.current;
+          if (nextMode !== modeRef.current) {
+            await syncLocalMedia(nextMode, peer);
+            modeRef.current = nextMode;
+            setMode(nextMode);
+            configureAudioForCall(nextMode);
+          }
+          const wasConnected = phaseRef.current === 'connected';
           await peer.setRemoteDescription(new RTCSessionDescription(payload.description));
           await flushCandidates(peer);
           const answer = await peer.createAnswer();
           await peer.setLocalDescription(answer);
-          emit('call.answer', { description: peer.localDescription?.toJSON() ?? answer });
-          setCallPhase('connecting');
+          emit('call.answer', { description: peer.localDescription?.toJSON() ?? answer, mode: nextMode });
+          if (!wasConnected) setCallPhase('connecting');
         } catch (error) {
           Alert.alert('Call could not connect', error instanceof Error ? error.message : 'Please try again.');
           emit('call.end');
@@ -305,7 +345,7 @@ export default function CallOverlay({
         finishRemoteCall(signal);
       }
     },
-    [cleanup, configureAudioForCall, conversationId, createPeer, emit, ensureLocalStream, finishRemoteCall, flushCandidates, partner.id]
+    [cleanup, configureAudioForCall, conversationId, createPeer, emit, ensureLocalStream, finishRemoteCall, flushCandidates, partner.id, syncLocalMedia]
   );
 
   useEffect(() => connectRealtime((event) => { void handleSignal(event as Signal); }), [handleSignal]);
@@ -422,6 +462,7 @@ export default function CallOverlay({
     localRef.current?.getAudioTracks().forEach((track: any) => {
       track.enabled = !next;
     });
+    mutedRef.current = next;
     setMuted(next);
   };
 
@@ -465,8 +506,26 @@ export default function CallOverlay({
     localRef.current?.getVideoTracks().forEach((track: any) => {
       track.enabled = next;
     });
+    cameraEnabledRef.current = next;
     setCameraEnabled(next);
   };
+
+  const switchCallMode = useCallback(async () => {
+    if (phaseRef.current !== 'connected' || !peerRef.current) return;
+    const nextMode: CallMode = modeRef.current === 'Video' ? 'Voice' : 'Video';
+    try {
+      const peer = peerRef.current;
+      await syncLocalMedia(nextMode, peer);
+      modeRef.current = nextMode;
+      setMode(nextMode);
+      configureAudioForCall(nextMode);
+      const offer = await peer.createOffer();
+      await peer.setLocalDescription(offer);
+      emit('call.offer', { description: peer.localDescription?.toJSON() ?? offer, mode: nextMode });
+    } catch (error) {
+      Alert.alert('Could not switch call', error instanceof Error ? error.message : 'Check camera and microphone permissions, then try again.');
+    }
+  }, [configureAudioForCall, emit, syncLocalMedia]);
 
   const flipCamera = () => {
     const track = localRef.current?.getVideoTracks()[0] as unknown as { _switchCamera?: () => void } | undefined;
@@ -689,7 +748,20 @@ export default function CallOverlay({
             </View>
           ) : (
             <View style={styles.whatsappDock}>
-              {/* Speaker Button — Available on BOTH Audio & Video Calls */}
+              {phase === 'connected' && (
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={isVideo ? 'Switch to voice call' : 'Switch to video call'}
+                onPress={() => { void switchCallMode(); }}
+                style={styles.control}
+              >
+                <View style={styles.controlCircle}>
+                  <Ionicons name={isVideo ? 'call' : 'videocam'} size={21} color="#FFFFFF" />
+                </View>
+                <Text style={styles.controlText} numberOfLines={1}>{isVideo ? 'Voice call' : 'Video call'}</Text>
+              </TouchableOpacity>
+              )}
+
               <TouchableOpacity
                 accessibilityRole="button"
                 accessibilityLabel={speakerOn ? 'Turn speaker off' : 'Turn speaker on'}

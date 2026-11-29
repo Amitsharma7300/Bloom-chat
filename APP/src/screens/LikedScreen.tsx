@@ -12,6 +12,7 @@ import type { LikedPerson, Partner } from '../types/chat';
 import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
+  initialTab?: LikedTab;
   premium: boolean;
   approvedFriendIds: string[];
   outgoingRequests: string[];
@@ -26,6 +27,7 @@ interface Props {
 type LikedTab = 'sent' | 'received' | 'mutual';
 
 export default function LikedScreen({
+  initialTab = 'sent',
   premium,
   approvedFriendIds,
   outgoingRequests,
@@ -39,7 +41,7 @@ export default function LikedScreen({
   const insets = useSafeAreaInsets();
   useScreenProtection('liked-screen', true);
 
-  const [tab, setTab] = useState<LikedTab>('sent');
+  const [tab, setTab] = useState<LikedTab>(initialTab);
   const [sent, setSent] = useState<LikedPerson[]>([]);
   const [received, setReceived] = useState<LikedPerson[]>([]);
   const [mutual, setMutual] = useState<LikedPerson[]>([]);

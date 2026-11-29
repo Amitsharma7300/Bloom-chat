@@ -12,7 +12,6 @@ import * as api from '../lib/api';
 import PersonAvatar from '../components/PersonAvatar';
 import CallOverlay from '../components/CallOverlay';
 import UserProfileModal from '../components/UserProfileModal';
-import ReportModal from '../components/ReportModal';
 import { useScreenProtection } from '../lib/screenProtection';
 import { useKeyboard } from '../lib/useKeyboard';
 import { flagForCountry } from '../lib/location';
@@ -22,11 +21,26 @@ const AUDIO_CALL_UNLOCK_SECONDS = 60; // 1 minute
 const VIDEO_CALL_UNLOCK_SECONDS = 120; // 2 minutes
 
 const ICEBREAKERS = [
-  { emoji: '🌍', text: 'If you could teleport anywhere this weekend, where would you go?' },
+  { emoji: '🌍', text: 'If you could travel anywhere this year, where would you go?' },
   { emoji: '🍕', text: 'Pizza or biryani for the rest of your life?' },
-  { emoji: '🎵', text: 'What song is stuck in your head right now?' },
-  { emoji: '🎬', text: 'What movie or show could you rewatch ten times?' },
-  { emoji: '☕', text: 'Late-night deep talks or early-morning coffee walks?' },
+  { emoji: '🎵', text: 'What song have you been listening to on repeat?' },
+  { emoji: '🎬', text: 'What movie could you watch again and again?' },
+  { emoji: '☕', text: 'Coffee, tea, or something else?' },
+  { emoji: '🐾', text: 'What animal would you choose as a pet?' },
+  { emoji: '✨', text: 'What small thing always makes your day better?' },
+  { emoji: '🍳', text: 'What is your favorite thing to eat?' },
+  { emoji: '📚', text: 'What book or story stayed with you?' },
+  { emoji: '🎮', text: 'What game do you never get bored of?' },
+  { emoji: '🌅', text: 'Are you more of a sunrise or sunset person?' },
+  { emoji: '🧳', text: 'What is the best trip you have ever taken?' },
+  { emoji: '🎤', text: 'If you had to sing karaoke, what would you pick?' },
+  { emoji: '🍰', text: 'What dessert could you never say no to?' },
+  { emoji: '🦸', text: 'If you had one superpower for a day, what would it be?' },
+  { emoji: '💡', text: 'What is something new you would love to learn?' },
+  { emoji: '🏖️', text: 'Perfect day off: beach, mountains, or at home?' },
+  { emoji: '😂', text: 'What is the funniest thing that happened to you recently?' },
+  { emoji: '🌙', text: 'What do you like doing on a quiet evening?' },
+  { emoji: '🎁', text: 'What is the best gift you have ever received?' },
 ];
 
 interface Message { id: string; mine: boolean; text: string; time: string; type: ChatMessage['type']; oneView: boolean; viewedAt: string | null; }
@@ -109,11 +123,9 @@ export default function ChatScreen({
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [friend, setFriend] = useState(isFriend);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [reportOpen, setReportOpen] = useState(false);
-  const [icebreakerIdx, setIcebreakerIdx] = useState(0);
+  const [icebreakerOptions, setIcebreakerOptions] = useState(ICEBREAKERS);
   const [micOn, setMicOn] = useState(true);
   const [cameraOn, setCameraOn] = useState(true);
   const [speakerOn, setSpeakerOn] = useState(mode === 'Video');
@@ -122,6 +134,7 @@ export default function ChatScreen({
   const [callRequest, setCallRequest] = useState<CallRequest | null>(null);
   const [oneView, setOneView] = useState(false);
   const [oneViewContent, setOneViewContent] = useState<{ text: string; image: string | null } | null>(null);
+  const [pendingPhoto, setPendingPhoto] = useState<{ uri: string; base64: string } | null>(null);
   const openingOneView = useRef(false);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const partnerTypingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -310,7 +323,7 @@ export default function ChatScreen({
         return;
       }
       const result = source === 'camera'
-        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.65 })
+        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.65, allowsEditing: true })
         : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.65, allowsEditing: true });
       if (result.canceled || !result.assets[0]?.uri) return;
       const photo = await ImageManipulator.manipulateAsync(
@@ -319,11 +332,25 @@ export default function ChatScreen({
         { format: ImageManipulator.SaveFormat.JPEG, base64: true, compress: 0.65 }
       );
       if (!photo.base64) throw new Error('Photo processing failed');
-      const message = await api.sendImage(conversationId, `data:image/jpeg;base64,${photo.base64}`, oneView);
+      setPendingPhoto({ uri: photo.uri, base64: photo.base64 });
+    } catch (error) {
+      Alert.alert('Photo not sent', error instanceof Error ? error.message : 'Please try again.');
+    }
+  };
+
+  const sendPendingPhoto = async (sendOnce: boolean) => {
+    if (!pendingPhoto || sending) return;
+    const photo = pendingPhoto;
+    setPendingPhoto(null);
+    setSending(true);
+    try {
+      const message = await api.sendImage(conversationId, `data:image/jpeg;base64,${photo.base64}`, sendOnce);
       setMessages((current) => (current.some((item) => item.id === message.id) ? current : [...current, toLocalMessage(message)]));
       setOneView(false);
     } catch (error) {
       Alert.alert('Photo not sent', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -332,12 +359,6 @@ export default function ChatScreen({
     setCallRequest(null);
     onIncomingCallHandled?.();
   }, [onIncomingCallHandled]);
-
-  const addFriend = () => {
-    if (friend || friendPending || isFriend) return;
-    setFriend(true);
-    void onAddFriend?.();
-  };
 
   const requestCall = (callMode: CallMode) => {
     if (callMode === 'Voice' && !audioUnlocked) {
@@ -391,8 +412,8 @@ export default function ChatScreen({
     );
   };
 
-  const currentIcebreaker = ICEBREAKERS[icebreakerIdx % ICEBREAKERS.length];
-  const partnerFlag = partner.originFlag || partner.flag || flagForCountry(partner.originCountry || partner.country, partner.originCountryCode || partner.countryCode);
+  const currentCountry = partner.country?.trim() || partner.originCountry || 'Private';
+  const partnerFlag = flagForCountry(currentCountry, partner.countryCode || partner.originCountryCode);
 
   const header = (
     <View style={[styles.header, { paddingTop: insets.top + 7 }]}>
@@ -413,7 +434,7 @@ export default function ChatScreen({
               {partner.verified && <Ionicons name="checkmark-circle" size={14} color="#73DDBB" />}
             </View>
             <Text style={styles.status} numberOfLines={1}>
-              {`${partner.online ? 'Online · ' : ''}${partnerFlag} ${partner.originCountry || partner.country}`}
+              {`${partner.online ? 'Online · ' : ''}${partnerFlag} ${currentCountry}`}
             </Text>
           </View>
         </TouchableOpacity>
@@ -440,38 +461,10 @@ export default function ChatScreen({
         >
           <Ionicons name="ban-outline" size={17} color={palette.danger} />
         </TouchableOpacity>
-        <TouchableOpacity onPress={() => setReportOpen(true)} style={styles.headerButton}>
-          <Ionicons name="shield-outline" size={17} color="#FFFFFF" />
-        </TouchableOpacity>
         <TouchableOpacity onPress={onEnd} style={styles.endMini}>
           <Ionicons name="call" size={17} color="#FFFFFF" />
         </TouchableOpacity>
       </View>
-    </View>
-  );
-
-  const actionStrip = (
-    <View style={styles.actionStrip}>
-      <TouchableOpacity onPress={addFriend} style={styles.action}>
-        <Ionicons
-          name={friend || friendPending || isFriend ? 'checkmark-circle' : 'person-add'}
-          size={18}
-          color={friend || friendPending || isFriend ? palette.mint : palette.coral}
-        />
-        <Text style={styles.actionLabel}>{isFriend ? 'Friend' : friend || friendPending ? 'Pending' : 'Add'}</Text>
-      </TouchableOpacity>
-      <TouchableOpacity onPress={() => setProfileOpen(true)} style={styles.action}>
-        <Ionicons name="mail-outline" size={18} color={palette.violet} />
-        <Text style={styles.actionLabel}>Profile / Mail</Text>
-      </TouchableOpacity>
-      <TouchableOpacity onPress={() => setSheet('icebreaker')} style={styles.action}>
-        <Ionicons name="sparkles" size={18} color={palette.gold} />
-        <Text style={styles.actionLabel}>Prompt</Text>
-      </TouchableOpacity>
-      <TouchableOpacity onPress={() => setReportOpen(true)} style={styles.action}>
-        <Ionicons name="flag-outline" size={18} color={palette.danger} />
-        <Text style={styles.actionLabel}>Report</Text>
-      </TouchableOpacity>
     </View>
   );
 
@@ -502,7 +495,6 @@ export default function ChatScreen({
             </TouchableOpacity>
           )}
 
-          {actionStrip}
 
           <ScrollView
             ref={scrollRef}
@@ -514,17 +506,6 @@ export default function ChatScreen({
             showsVerticalScrollIndicator={false}
           >
             <Text style={styles.today}>TODAY</Text>
-            <View style={styles.questionCard}>
-              <View style={styles.questionIcon}><Text>{currentIcebreaker.emoji}</Text></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.questionLabel}>ICEBREAKER</Text>
-                <Text style={styles.question}>{currentIcebreaker.text}</Text>
-              </View>
-              <TouchableOpacity onPress={() => setIcebreakerIdx((i) => i + 1)}>
-                <Ionicons name="refresh" size={18} color={palette.violet} />
-              </TouchableOpacity>
-            </View>
-
             {messages.map((message) => (
               <TouchableOpacity
                 disabled={!message.oneView || message.mine || Boolean(message.viewedAt)}
@@ -579,6 +560,14 @@ export default function ChatScreen({
           <View style={[styles.composer, { paddingBottom: keyboard.visible ? 8 : Math.max(insets.bottom, 9) }]}>
             <TouchableOpacity onPress={() => setSheet('media')} style={styles.add}>
               <Ionicons name="add" size={24} color={palette.coral} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Open icebreakers"
+              onPress={() => setSheet('icebreaker')}
+              style={styles.composerIcon}
+            >
+              <Ionicons name="bulb-outline" size={20} color={palette.gold} />
             </TouchableOpacity>
             <TouchableOpacity
               accessibilityRole="switch"
@@ -650,7 +639,6 @@ export default function ChatScreen({
               <Text style={styles.callTopText}>Private call</Text>
             </View>
           </View>
-          {actionStrip}
           <View style={[styles.callControls, { paddingBottom: insets.bottom + 14 }]}>
             <TouchableOpacity onPress={() => setSpeakerOn(!speakerOn)} style={[styles.callControl, !speakerOn && styles.offControl]}>
               <Ionicons name={speakerOn ? 'volume-high' : 'volume-medium-outline'} size={22} color="#FFFFFF" />
@@ -677,38 +665,11 @@ export default function ChatScreen({
         </>
       )}
 
-      <Modal visible={sheet !== null} transparent animationType="slide" onRequestClose={closeSheet}>
+      <Modal visible={sheet === 'media'} transparent animationType="slide" onRequestClose={closeSheet}>
         <View style={styles.modal}>
           <TouchableOpacity style={{ flex: 1 }} onPress={closeSheet} />
           <View style={[styles.sheet, { paddingBottom: insets.bottom + 18 }]}>
             <View style={styles.handle} />
-            {sheet === 'icebreaker' && (
-              <>
-                <SheetHead title="Try an icebreaker" subtitle="Send a fun question to spark the chat" onClose={closeSheet} />
-                <View style={styles.bigQuestion}>
-                  <Text style={styles.bigQuestionEmoji}>{currentIcebreaker.emoji}</Text>
-                  <Text style={styles.bigQuestionText}>{currentIcebreaker.text}</Text>
-                </View>
-                <View style={{ flexDirection: 'row', gap: 9 }}>
-                  <TouchableOpacity
-                    onPress={() => setIcebreakerIdx((i) => i + 1)}
-                    style={styles.shuffleBtn}
-                  >
-                    <Ionicons name="refresh" size={18} color={palette.violet} />
-                    <Text style={styles.shuffleBtnText}>Another</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={{ flex: 1 }}
-                    onPress={() => shareItem(`${currentIcebreaker.emoji} ${currentIcebreaker.text}`)}
-                  >
-                    <LinearGradient colors={['#8E1838', '#5B1028']} style={styles.sheetButton}>
-                      <Ionicons name="send" size={17} color="#FFFFFF" />
-                      <Text style={styles.sheetButtonText}>Send this question</Text>
-                    </LinearGradient>
-                  </TouchableOpacity>
-                </View>
-              </>
-            )}
             {sheet === 'media' && (
               <>
                 <SheetHead title="Share in chat" subtitle={oneView ? 'One View is ON for this photo' : 'Shared privately in this chat'} onClose={closeSheet} />
@@ -743,6 +704,53 @@ export default function ChatScreen({
         </View>
       </Modal>
 
+      <Modal visible={sheet === 'icebreaker'} animationType="slide" onRequestClose={closeSheet}>
+        <View style={[styles.icebreakerScreen, { paddingTop: insets.top + 14, paddingBottom: insets.bottom + 10 }]}>
+          <SheetHead title="Icebreakers" subtitle="Tap a question to send it in the chat" onClose={closeSheet} />
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => setIcebreakerOptions((current) => [...current].sort(() => Math.random() - 0.5))}
+            style={styles.shuffleAll}
+          >
+            <Ionicons name="shuffle" size={17} color={palette.violet} />
+            <Text style={styles.shuffleBtnText}>Shuffle questions</Text>
+          </TouchableOpacity>
+          <ScrollView style={styles.icebreakerList} contentContainerStyle={styles.icebreakerListContent}>
+            {icebreakerOptions.map((item, index) => (
+              <TouchableOpacity
+                key={`${item.text}-${index}`}
+                accessibilityRole="button"
+                onPress={() => shareItem(`${item.emoji} ${item.text}`)}
+                style={styles.icebreakerOption}
+              >
+                <Text style={styles.icebreakerEmoji}>{item.emoji}</Text>
+                <Text style={styles.icebreakerOptionText}>{item.text}</Text>
+                <Ionicons name="send" size={15} color={palette.violet} />
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </View>
+      </Modal>
+
+      <Modal visible={pendingPhoto !== null} transparent animationType="fade" onRequestClose={() => setPendingPhoto(null)}>
+        <View style={styles.photoPreviewShade}>
+          <View style={styles.photoPreviewCard}>
+            <SheetHead title="Send photo" subtitle="Choose how this photo appears in chat" onClose={() => setPendingPhoto(null)} />
+            {pendingPhoto && <Image source={{ uri: pendingPhoto.uri }} resizeMode="contain" style={styles.pendingPhotoPreview} />}
+            <View style={styles.photoPreviewActions}>
+              <TouchableOpacity disabled={sending} onPress={() => { void sendPendingPhoto(false); }} style={styles.photoDoneButton}>
+                <Ionicons name="checkmark" size={18} color="#FFFFFF" />
+                <Text style={styles.sheetButtonText}>Done</Text>
+              </TouchableOpacity>
+              <TouchableOpacity disabled={sending} onPress={() => { void sendPendingPhoto(true); }} style={styles.photoOneViewButton}>
+                <Ionicons name="eye-outline" size={18} color="#FFFFFF" />
+                <Text style={styles.sheetButtonText}>One View</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       <Modal visible={oneViewContent !== null} transparent animationType="fade" onRequestClose={() => setOneViewContent(null)}>
         <View style={styles.oneViewShade}>
           <Text style={styles.oneViewTitle}>One View · Protected</Text>
@@ -763,11 +771,11 @@ export default function ChatScreen({
         premium={premium}
         conversationId={conversationId}
         isFriend={isFriend}
-        friendPending={friend || friendPending}
+        friendPending={friendPending}
         audioUnlocked={audioUnlocked}
         videoUnlocked={videoUnlocked}
         onClose={() => setProfileOpen(false)}
-        onAddFriend={addFriend}
+        onAddFriend={() => onAddFriend?.()}
         onStartCall={(callMode) => {
           setProfileOpen(false);
           requestCall(callMode);
@@ -775,17 +783,6 @@ export default function ChatScreen({
         onBlock={onBlock}
         onUpgradePremium={onPremium}
         onCoinsSent={onCoinsSent}
-      />
-
-      <ReportModal
-        visible={reportOpen}
-        reportedId={partner.id}
-        reportedName={partner.name}
-        conversationId={conversationId}
-        onClose={() => setReportOpen(false)}
-        onSubmitted={(blocked) => {
-          if (blocked) void onBlock?.();
-        }}
       />
 
       <CallOverlay
@@ -860,16 +857,11 @@ const styles = StyleSheet.create({
   matchText: { color: '#8D5963', fontSize: 10 },
   callTimerBar: { minHeight: 30, backgroundColor: palette.violetSoft, borderBottomWidth: 1, borderBottomColor: palette.line, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 12 },
   callTimerText: { color: palette.violet, fontSize: 9.5, fontWeight: '900' },
-  actionStrip: { minHeight: 54, flexDirection: 'row', backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: palette.line },
   action: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
   actionLabel: { color: palette.inkSoft, fontSize: 8.5, fontWeight: '800' },
   messages: { flex: 1 },
   messagesContent: { paddingHorizontal: 14, paddingVertical: 15 },
   today: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '900', letterSpacing: 1, alignSelf: 'center', marginBottom: 11 },
-  questionCard: { flexDirection: 'row', gap: 9, alignItems: 'center', backgroundColor: palette.violetSoft, borderRadius: 18, padding: 11, marginBottom: 13 },
-  questionIcon: { width: 34, height: 34, borderRadius: 12, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
-  questionLabel: { color: palette.violet, fontSize: 7.5, fontWeight: '900', letterSpacing: 0.8 },
-  question: { color: '#4E4560', fontSize: 10.5, fontWeight: '800', marginTop: 2 },
   messageRow: { maxWidth: '87%', marginVertical: 5, flexDirection: 'row', alignItems: 'flex-end', gap: 5 },
   mineRow: { alignSelf: 'flex-end' },
   theirRow: { alignSelf: 'flex-start' },
@@ -890,6 +882,7 @@ const styles = StyleSheet.create({
   privateText: { color: palette.inkMuted, fontSize: 8.5 },
   composer: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 11, paddingTop: 8, backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: palette.line },
   add: { width: 39, height: 39, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.coralSoft },
+  composerIcon: { width: 28, height: 36, alignItems: 'center', justifyContent: 'center' },
   inputWrap: { flex: 1, height: 42, borderRadius: 21, backgroundColor: palette.surfaceAlt, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 13 },
   input: { flex: 1, height: '100%', color: palette.ink, fontSize: 12.5 },
   send: { width: 42, height: 42, borderRadius: 21, backgroundColor: palette.coral, alignItems: 'center', justifyContent: 'center' },
@@ -922,15 +915,23 @@ const styles = StyleSheet.create({
   modal: { flex: 1, backgroundColor: 'rgba(17,10,22,0.5)' },
   sheet: { backgroundColor: palette.canvas, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 18, paddingTop: 9 },
   handle: { width: 37, height: 4, borderRadius: 2, backgroundColor: '#D8CFDA', alignSelf: 'center', marginBottom: 14 },
+  icebreakerScreen: { flex: 1, backgroundColor: palette.canvas, paddingHorizontal: 18 },
+  shuffleAll: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, alignSelf: 'flex-start', paddingHorizontal: 13, paddingVertical: 9, borderRadius: 18, backgroundColor: palette.violetSoft, marginBottom: 12 },
+  icebreakerList: { flex: 1 },
+  icebreakerListContent: { gap: 9, paddingBottom: 18 },
+  icebreakerOption: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 17, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line },
+  icebreakerEmoji: { fontSize: 22 },
+  icebreakerOptionText: { flex: 1, color: palette.ink, fontSize: 12.5, fontWeight: '700', lineHeight: 17 },
+  photoPreviewShade: { flex: 1, backgroundColor: 'rgba(17,10,22,0.82)', justifyContent: 'center', padding: 20 },
+  photoPreviewCard: { backgroundColor: palette.canvas, borderRadius: 24, padding: 16 },
+  pendingPhotoPreview: { width: '100%', height: 330, marginBottom: 14, borderRadius: 16, backgroundColor: '#170D19' },
+  photoPreviewActions: { flexDirection: 'row', gap: 10 },
+  photoDoneButton: { flex: 1, height: 48, borderRadius: 24, backgroundColor: palette.coral, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  photoOneViewButton: { flex: 1, height: 48, borderRadius: 24, backgroundColor: palette.violet, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   sheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 15 },
   sheetTitle: { color: palette.ink, fontSize: 19, fontWeight: '900' },
   sheetSub: { color: palette.inkMuted, fontSize: 9.5, marginTop: 2 },
-  bigQuestion: { backgroundColor: palette.violetSoft, borderRadius: 20, padding: 17, alignItems: 'center', marginBottom: 13 },
-  bigQuestionEmoji: { fontSize: 29 },
-  bigQuestionText: { color: '#4E4560', fontSize: 14, fontWeight: '800', textAlign: 'center', lineHeight: 20, marginTop: 8 },
-  shuffleBtn: { height: 49, paddingHorizontal: 15, borderRadius: 24, backgroundColor: palette.violetSoft, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 },
   shuffleBtnText: { color: palette.violet, fontSize: 11, fontWeight: '900' },
-  sheetButton: { height: 49, borderRadius: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
   sheetButtonText: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '900' },
   mediaRow: { flexDirection: 'row', justifyContent: 'space-around', paddingBottom: 8 },
   mediaItem: { alignItems: 'center' },

@@ -24,6 +24,7 @@ interface Props {
   videoUnlocked?: boolean;
   onClose: () => void;
   onAddFriend?: (partner: Partner) => void | Promise<void>;
+  onUnfriend?: (partner: Partner) => void | Promise<void>;
   onOpenChat?: (partner: Partner, initialCallMode?: CallMode) => void;
   onStartCall?: (mode: CallMode) => void;
   onBlock?: (partner: Partner) => void | Promise<void>;
@@ -44,6 +45,7 @@ export default function UserProfileModal({
   videoUnlocked = false,
   onClose,
   onAddFriend,
+  onUnfriend,
   onOpenChat,
   onStartCall,
   onBlock,
@@ -64,6 +66,7 @@ export default function UserProfileModal({
   const [busy, setBusy] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [localRequested, setLocalRequested] = useState(false);
+  const [likedByMe, setLikedByMe] = useState(false);
 
   useEffect(() => {
     if (!visible || !partner) {
@@ -74,11 +77,16 @@ export default function UserProfileModal({
       setCoinNote('');
       setReportOpen(false);
       setLocalRequested(false);
+      setLikedByMe(false);
       return;
     }
     let active = true;
     void api.getUserProfile(partner.id)
-      .then((profile) => { if (active) setDetail(profile); })
+      .then((profile) => {
+        if (!active) return;
+        setDetail(profile);
+        setLikedByMe(Boolean(profile.likedKind));
+      })
       .catch(() => { if (active) setDetail(null); });
     return () => { active = false; };
   }, [visible, partner?.id]);
@@ -105,6 +113,46 @@ export default function UserProfileModal({
     if (effectiveIsFriend || effectivePending) return;
     setLocalRequested(true);
     await onAddFriend?.(person);
+  };
+
+  const handleUnfriend = () => {
+    Alert.alert(`Unfriend ${person.name}?`, 'They will be removed from your friends and Chats list.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Unfriend',
+        style: 'destructive',
+        onPress: () => {
+          setBusy(true);
+          void api.unfriendUser(person.id)
+            .then(() => {
+              setDetail((previous) => previous ? { ...previous, isFriend: false } : previous);
+              void onUnfriend?.(person);
+            })
+            .catch((error) => Alert.alert('Could not unfriend', error instanceof Error ? error.message : 'Please try again.'))
+            .finally(() => setBusy(false));
+        },
+      },
+    ]);
+  };
+
+  const toggleLike = async () => {
+    if (busy) return;
+    const next = !likedByMe;
+    setBusy(true);
+    try {
+      if (next) {
+        const result = await api.likeUser(person.id, 'like');
+        if (result.mutual) Alert.alert('Mutual Like', `You and ${person.name} like each other.`);
+      } else {
+        await api.unlikeUser(person.id);
+      }
+      setLikedByMe(next);
+      setDetail((previous) => previous ? { ...previous, likedKind: next ? 'like' : null } : previous);
+    } catch (error) {
+      Alert.alert('Could not update like', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSendMail = async () => {
@@ -445,13 +493,20 @@ export default function UserProfileModal({
                     </Text>
                   </TouchableOpacity>
 
-                  <TouchableOpacity
-                    onPress={() => { setMailType('general'); setSubView('mail'); }}
-                    style={[styles.primaryBtn, styles.mailBtn]}
-                  >
-                    <Ionicons name="mail" size={17} color="#FFFFFF" />
-                    <Text style={[styles.primaryBtnText, { color: '#FFFFFF' }]}>Mail Person</Text>
-                  </TouchableOpacity>
+                  {effectiveIsFriend ? (
+                    <TouchableOpacity onPress={handleUnfriend} disabled={busy} style={[styles.primaryBtn, styles.unfriendBtn]}>
+                      <Ionicons name="person-remove-outline" size={17} color={palette.danger} />
+                      <Text style={[styles.primaryBtnText, { color: palette.danger }]}>Unfriend</Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      onPress={() => { setMailType('general'); setSubView('mail'); }}
+                      style={[styles.primaryBtn, styles.mailBtn]}
+                    >
+                      <Ionicons name="mail" size={17} color="#FFFFFF" />
+                      <Text style={[styles.primaryBtnText, { color: '#FFFFFF' }]}>Mail Person</Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
 
                 {/* Separate Creator Mailbox Action for Creator Profiles */}
@@ -468,6 +523,10 @@ export default function UserProfileModal({
 
                 {/* Secondary Actions: Send Coins, Report, Block */}
                 <View style={styles.secondaryRow}>
+                  <TouchableOpacity onPress={() => { void toggleLike(); }} disabled={busy} style={[styles.secondaryBtn, likedByMe && styles.likeToggleActive]}>
+                    <Ionicons name={likedByMe ? 'heart' : 'heart-outline'} size={17} color={palette.coral} />
+                    <Text style={[styles.secondaryText, { color: palette.coral }]}>{likedByMe ? 'Unlike' : 'Like'}</Text>
+                  </TouchableOpacity>
                   <TouchableOpacity onPress={() => setSubView('coins')} style={styles.secondaryBtn}>
                     <Ionicons name="wallet-outline" size={18} color={palette.gold} />
                     <Text style={styles.secondaryText}>Send Coins</Text>
@@ -681,6 +740,7 @@ const styles = StyleSheet.create({
   friendBtnPending: { backgroundColor: palette.mintSoft, borderWidth: 1, borderColor: '#A9DFC9' },
   friendBtnDone: { backgroundColor: palette.coral },
   mailBtn: { backgroundColor: palette.violet },
+  unfriendBtn: { backgroundColor: '#FFE9ED', borderWidth: 1, borderColor: '#F6C8D3' },
   primaryBtnText: { fontSize: 11.5, fontWeight: '900' },
 
   creatorMailBtn: { marginTop: 9, height: 45, borderRadius: 22, backgroundColor: '#6D2943', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 14 },
@@ -688,6 +748,7 @@ const styles = StyleSheet.create({
 
   secondaryRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
   secondaryBtn: { flex: 1, height: 44, borderRadius: 16, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  likeToggleActive: { backgroundColor: palette.coralSoft, borderColor: '#FFC4D0' },
   reportBtn: { backgroundColor: '#FFE9ED', borderColor: '#F6C8D3' },
   secondaryText: { color: palette.ink, fontSize: 10.5, fontWeight: '900' },
 

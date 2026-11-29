@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NotificationItem, Partner } from '../types/chat';
 import PersonAvatar from '../components/PersonAvatar';
 import ReportModal from '../components/ReportModal';
+import UserProfileModal from '../components/UserProfileModal';
 import { palette, shadow } from '../constants/theme';
 import * as api from '../lib/api';
 
@@ -31,13 +32,19 @@ export function EndChatScreen({
   const [blocked, setBlocked] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
 
+  useEffect(() => {
+    void api.getLikes().then((likes) => {
+      setLiked(likes.sent.some((item) => item.id === partner.id));
+    }).catch(() => {});
+  }, [partner.id]);
+
   const handleLike = (value: boolean) => {
     setLiked(value);
     if (value) {
       void api.likeUser(partner.id, 'like').then((res) => {
         if (res.mutual) Alert.alert('Mutual Like!', `You and ${partner.name} both liked each other.`);
       }).catch(() => {});
-    }
+    } else void api.unlikeUser(partner.id).catch(() => {});
   };
 
   const handleBlock = () => {
@@ -158,10 +165,33 @@ function notifMeta(kind: string): { icon: keyof typeof Ionicons.glyphMap; bg: st
   }
 }
 
-export function NotificationsScreen({ onBack, onAllRead }: { onBack: () => void; onAllRead?: () => void }) {
+export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenLikes, premium = false, onAddFriend, onUnfriend, onOpenChat, onBlock, onUpgradePremium, onCoinsSent }: {
+  onBack: () => void;
+  onAllRead?: () => void;
+  onOpenRequests?: () => void;
+  onOpenLikes?: () => void;
+  premium?: boolean;
+  onAddFriend?: (partner: Partner) => void | Promise<void>;
+  onUnfriend?: (partner: Partner) => void | Promise<void>;
+  onOpenChat?: (partner: Partner) => void;
+  onBlock?: (partner: Partner) => void | Promise<void>;
+  onUpgradePremium?: () => void;
+  onCoinsSent?: () => void;
+}) {
   const insets = useSafeAreaInsets();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [selectedProfile, setSelectedProfile] = useState<Partner | null>(null);
+
+  const openActorProfile = async (actorId: string | null) => {
+    if (!actorId) return;
+    try { setSelectedProfile(await api.getUserProfile(actorId)); } catch { Alert.alert('Profile unavailable', 'Please try again.'); }
+  };
+
+  const openNotification = (kind: string) => {
+    if (kind === 'friend_request') onOpenRequests?.();
+    else if (kind === 'dating_like' || kind === 'dating_mutual' || kind === 'friend_accepted') onOpenLikes?.();
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -217,9 +247,13 @@ export function NotificationsScreen({ onBack, onAllRead }: { onBack: () => void;
                   <Ionicons name={meta.icon} size={20} color={meta.color} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.notificationItemTitle}>{item.title}</Text>
-                  <Text style={styles.notificationBody}>{item.body}</Text>
-                  <Text style={styles.notificationTime}>{new Date(item.createdAt).toLocaleString()}</Text>
+                  <TouchableOpacity disabled={!item.actorId} onPress={() => { void openActorProfile(item.actorId); }}>
+                    <Text style={styles.notificationItemTitle}>{item.title}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => openNotification(item.kind)} activeOpacity={0.8}>
+                    <Text style={styles.notificationBody}>{item.body}</Text>
+                    <Text style={styles.notificationTime}>{new Date(item.createdAt).toLocaleString()}</Text>
+                  </TouchableOpacity>
                 </View>
                 {unread && <View style={styles.unreadDot} />}
               </View>
@@ -227,6 +261,18 @@ export function NotificationsScreen({ onBack, onAllRead }: { onBack: () => void;
           })}
         </ScrollView>
       )}
+      <UserProfileModal
+        partner={selectedProfile}
+        visible={selectedProfile !== null}
+        premium={premium}
+        onClose={() => setSelectedProfile(null)}
+        onAddFriend={onAddFriend}
+        onUnfriend={onUnfriend}
+        onOpenChat={onOpenChat}
+        onBlock={onBlock}
+        onUpgradePremium={onUpgradePremium}
+        onCoinsSent={onCoinsSent}
+      />
     </View>
   );
 }

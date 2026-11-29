@@ -82,7 +82,7 @@ export default function HomeScreen({
             >
               <Ionicons name={premium ? 'diamond' : 'wallet'} size={15} color={premium ? palette.gold : palette.coral} />
               <View>
-                <Text style={styles.statusChipTitle}>{premium ? 'Bloom PRO' : 'Bloom Free'}</Text>
+                <Text style={styles.statusChipTitle}>{premium ? 'Bloom PRO' : 'Bloom'}</Text>
                 <Text style={styles.statusChipSub}>{coins} Coins · {points} pts</Text>
               </View>
             </TouchableOpacity>
