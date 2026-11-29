@@ -111,8 +111,34 @@ export default function UserProfileModal({
 
   const handleAddFriend = async () => {
     if (effectiveIsFriend || effectivePending) return;
-    setLocalRequested(true);
-    await onAddFriend?.(person);
+    setBusy(true);
+    try {
+      await onAddFriend?.(person);
+      const updatedProfile = await api.getUserProfile(person.id);
+      setDetail(updatedProfile);
+      if (!updatedProfile.isFriend && !updatedProfile.friendPending) {
+        throw new Error('Could not send the friend request. This profile may no longer be available.');
+      }
+      setLocalRequested(false);
+    } catch (error) {
+      Alert.alert('Friend request not sent', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelFriendRequest = async () => {
+    if (!effectivePending || busy) return;
+    setBusy(true);
+    try {
+      await api.cancelFriendRequest(person.id);
+      setLocalRequested(false);
+      setDetail((previous) => previous ? { ...previous, friendPending: false } : previous);
+    } catch (error) {
+      Alert.alert('Could not unsend request', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleUnfriend = () => {
@@ -477,19 +503,22 @@ export default function UserProfileModal({
                       if (effectiveIsFriend && onOpenChat) {
                         onClose();
                         onOpenChat(person);
+                      } else if (effectivePending) {
+                        void handleCancelFriendRequest();
                       } else {
                         void handleAddFriend();
                       }
                     }}
-                    style={[styles.primaryBtn, effectiveIsFriend ? styles.friendBtnDone : effectivePending ? styles.friendBtnPending : styles.friendBtn]}
+                    disabled={busy}
+                    style={[styles.primaryBtn, effectiveIsFriend ? styles.friendBtnDone : effectivePending ? styles.unfriendBtn : styles.friendBtn]}
                   >
                     <Ionicons
-                      name={effectiveIsFriend ? 'chatbubble-ellipses' : effectivePending ? 'checkmark-circle' : 'person-add'}
+                      name={effectiveIsFriend ? 'chatbubble-ellipses' : effectivePending ? 'close-circle' : 'person-add'}
                       size={17}
-                      color={effectiveIsFriend ? '#FFFFFF' : effectivePending ? palette.mint : palette.coral}
+                      color={effectiveIsFriend ? '#FFFFFF' : effectivePending ? palette.danger : palette.coral}
                     />
-                    <Text style={[styles.primaryBtnText, effectiveIsFriend ? { color: '#FFFFFF' } : effectivePending ? { color: palette.mint } : { color: palette.coral }]}>
-                      {effectiveIsFriend ? 'Chat' : effectivePending ? 'Request Sent' : 'Add Friend'}
+                    <Text style={[styles.primaryBtnText, effectiveIsFriend ? { color: '#FFFFFF' } : effectivePending ? { color: palette.danger } : { color: palette.coral }]}>
+                      {effectiveIsFriend ? 'Chat' : effectivePending ? 'Unsend Request' : 'Add Friend'}
                     </Text>
                   </TouchableOpacity>
 

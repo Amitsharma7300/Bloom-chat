@@ -23,7 +23,10 @@ import type { MatchPreference } from '../components/MatchPreferenceModal';
 const TOKEN_KEY = 'bloom_api_token';
 const PRODUCTION_API_URL = 'https://bloom-chatapp.onrender.com';
 type IceServerConfig = { urls: string | string[]; username?: string; credential?: string };
-const configuredUrl = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/$/, '') || undefined;
+// This value is the server origin; API requests below add `/api/v1` themselves.
+// Strip an accidentally supplied API prefix so builds configured with either
+// the origin or its `/api` URL don't request `/api/api/v1/...`.
+const configuredUrl = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/$/, '').replace(/\/api(?:\/v1)?$/i, '') || undefined;
 const DEV_API_ORIGINS = [
   ...(configuredUrl ? [configuredUrl] : []),
   ...(Platform.OS === 'android' ? ['http://localhost:5000', 'http://10.0.2.2:5000'] : ['http://localhost:5000']),
@@ -33,6 +36,7 @@ const API_ORIGINS = [...new Set(__DEV__ ? DEV_API_ORIGINS : [configuredUrl ?? PR
 let activeApiOrigin = API_ORIGINS[0];
 const realtimeSockets = new Set<WebSocket>();
 const pendingRealtimeEvents: unknown[] = [];
+const friendRequestCancelListeners = new Set<(receiverId: string) => void>();
 
 async function getToken() { return Platform.OS === 'web' ? AsyncStorage.getItem(TOKEN_KEY) : SecureStore.getItemAsync(TOKEN_KEY); }
 async function setToken(token: string) { if (Platform.OS === 'web') await AsyncStorage.setItem(TOKEN_KEY, token); else await SecureStore.setItemAsync(TOKEN_KEY, token, { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK }); }
@@ -154,6 +158,14 @@ export async function getFriends() { return (await request<{ friends: Partner[] 
 export async function getFriendRequests() { return request<{ incoming: Partner[]; outgoing: string[] }>('/friend-requests'); }
 export async function acceptFriendRequest(senderId: string) { return request<{ friend: Partner }>(`/friend-requests/${senderId}/accept`, { method: 'POST' }); }
 export async function declineFriendRequest(senderId: string) { return request<null>(`/friend-requests/${senderId}`, { method: 'DELETE' }); }
+export function onFriendRequestCancelled(listener: (receiverId: string) => void) {
+  friendRequestCancelListeners.add(listener);
+  return () => { friendRequestCancelListeners.delete(listener); };
+}
+export async function cancelFriendRequest(receiverId: string) {
+  await request<null>(`/friends/${receiverId}`, { method: 'DELETE' });
+  friendRequestCancelListeners.forEach((listener) => listener(receiverId));
+}
 export async function getConversations() { return (await request<{ conversations: ConversationSummary[] }>('/conversations')).conversations; }
 
 export async function createMatch(preference: MatchPreference, mode: ChatMode = 'Text') {
@@ -272,6 +284,9 @@ export async function unlockDirectCall(mode: 'Voice' | 'Video') {
 
 export async function openConversation(partnerId: string) {
   return request<{ conversationId: string; createdAt: string; callUnlocks: CallUnlocks; partner: Partner }>('/conversations', { method: 'POST', body: JSON.stringify({ partnerId }) });
+}
+export async function markConversationRead(conversationId: string) {
+  return request<{ read: true }>(`/conversations/${conversationId}/read`, { method: 'POST' });
 }
 
 export async function getMessages(conversationId: string) {

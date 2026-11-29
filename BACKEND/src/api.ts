@@ -776,12 +776,29 @@ api.post('/points/transfer', (request, response) => {
 
 api.get('/conversations', (request, response) => {
   const user = auth(request);
-  const rows = db.prepare(`SELECT c.*, CASE WHEN c.user_a = @id THEN c.user_b ELSE c.user_a END AS partner_id, (SELECT CASE WHEN m.one_view = 1 THEN 'One View message' ELSE m.text END FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message, (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_at FROM conversations c WHERE c.created_at > @cutoff AND (c.user_a = @id OR c.user_b = @id) ORDER BY COALESCE(last_message_at, c.created_at) DESC`).all({ id: user.id, cutoff: new Date(Date.now() - CHAT_LIFETIME_MS).toISOString() }) as Record<string, unknown>[];
+  const rows = db.prepare(`SELECT c.*, CASE WHEN c.user_a = @id THEN c.user_b ELSE c.user_a END AS partner_id,
+    (SELECT CASE WHEN m.one_view = 1 THEN 'One View message' ELSE m.text END FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
+    (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_at,
+    (SELECT COUNT(*) FROM messages m LEFT JOIN conversation_reads cr ON cr.conversation_id = c.id AND cr.user_id = @id
+      WHERE m.conversation_id = c.id AND m.sender_id <> @id AND (cr.last_read_at IS NULL OR m.created_at > cr.last_read_at)) AS unread_count
+    FROM conversations c WHERE c.created_at > @cutoff AND (c.user_a = @id OR c.user_b = @id)
+    ORDER BY COALESCE(last_message_at, c.created_at) DESC`).all({ id: user.id, cutoff: new Date(Date.now() - CHAT_LIFETIME_MS).toISOString() }) as Record<string, unknown>[];
   response.json({ conversations: rows.map((row) => {
     const partner = userById(String(row.partner_id)) as UserRow;
     const createdAt = String(row.created_at);
-    return { id: row.id, createdAt, callUnlocks: callUnlockStatus(createdAt, isPremium(user), user.id), partner: { ...publicUser(partner, user), online: isUserOnline(partner.id) }, lastMessage: row.last_message ?? null, updatedAt: row.last_message_at ?? row.created_at, endedAt: row.ended_at };
+    return { id: row.id, createdAt, callUnlocks: callUnlockStatus(createdAt, isPremium(user), user.id), partner: { ...publicUser(partner, user), online: isUserOnline(partner.id) }, lastMessage: row.last_message ?? null, updatedAt: row.last_message_at ?? row.created_at, unreadCount: Number(row.unread_count ?? 0), endedAt: row.ended_at };
   }) });
+});
+
+api.post('/conversations/:conversationId/read', (request, response) => {
+  const user = auth(request);
+  const conversation = db.prepare('SELECT id FROM conversations WHERE id=? AND created_at > ? AND (user_a=? OR user_b=?)')
+    .get(request.params.conversationId, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), user.id, user.id);
+  if (!conversation) return response.status(404).json({ error: 'Conversation not found' });
+  db.prepare(`INSERT INTO conversation_reads (conversation_id, user_id, last_read_at) VALUES (?, ?, ?)
+    ON CONFLICT(conversation_id, user_id) DO UPDATE SET last_read_at=excluded.last_read_at`)
+    .run(request.params.conversationId, user.id, now());
+  response.json({ read: true });
 });
 
 api.post('/conversations', (request, response) => {

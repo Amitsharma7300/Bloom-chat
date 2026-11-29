@@ -15,7 +15,7 @@ const tabs: { key: BottomTab; label: string; icon: keyof typeof Ionicons.glyphMa
   { key: 'profile', label: 'Profile', icon: 'person-outline', activeIcon: 'person' },
 ];
 
-export default function BottomNavigation({ active, onSelect }: { active: BottomTab; onSelect: (tab: BottomTab) => void }) {
+export default function BottomNavigation({ active, onSelect, unreadChats = 0 }: { active: BottomTab; onSelect: (tab: BottomTab) => void; unreadChats?: number }) {
   const insets = useSafeAreaInsets();
 
   return (
@@ -47,16 +47,19 @@ export default function BottomNavigation({ active, onSelect }: { active: BottomT
             key={tab.key}
             accessibilityRole="tab"
             accessibilityState={{ selected }}
-            accessibilityLabel={tab.label}
+            accessibilityLabel={tab.key === 'chats' && unreadChats > 0 ? `${tab.label}, ${unreadChats} unread messages` : tab.label}
             onPress={() => onSelect(tab.key)}
             activeOpacity={0.75}
             style={styles.tab}
           >
-            <Ionicons
-              name={selected ? tab.activeIcon : tab.icon}
-              size={21}
-              color={selected ? palette.coral : palette.inkMuted}
-            />
+            <View style={styles.iconWrap}>
+              <Ionicons name={selected ? tab.activeIcon : tab.icon} size={21} color={selected ? palette.coral : palette.inkMuted} />
+              {tab.key === 'chats' && unreadChats > 0 && (
+                <View style={styles.unreadBadge}>
+                  <Text style={styles.unreadBadgeText}>{unreadChats > 99 ? '99+' : unreadChats}</Text>
+                </View>
+              )}
+            </View>
             <Text style={[styles.label, selected && styles.labelSelected]}>{tab.label}</Text>
           </TouchableOpacity>
         );
@@ -68,6 +71,9 @@ export default function BottomNavigation({ active, onSelect }: { active: BottomT
 const styles = StyleSheet.create({
   bar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingTop: 8, backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: palette.line },
   tab: { flex: 1, minHeight: 43, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  iconWrap: { position: 'relative' },
+  unreadBadge: { position: 'absolute', right: -13, top: -8, minWidth: 17, height: 17, borderRadius: 9, paddingHorizontal: 4, backgroundColor: palette.danger, borderWidth: 1.5, borderColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  unreadBadgeText: { color: '#FFFFFF', fontSize: 8, fontWeight: '900' },
   plusButton: { width: 40, height: 36, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   label: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '700' },
   labelSelected: { color: palette.coral, fontWeight: '900' },

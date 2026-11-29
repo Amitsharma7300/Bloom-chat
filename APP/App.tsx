@@ -24,7 +24,6 @@ import ComingSoonScreen from './src/screens/ComingSoonScreen';
 import { EndChatScreen, NotificationsScreen } from './src/screens/UtilityScreens';
 import LaunchFlow, { LaunchStep } from './src/components/LaunchFlow';
 import MatchPreferenceModal, { MatchPreference } from './src/components/MatchPreferenceModal';
-import BloomingMatchOverlay from './src/components/BloomingMatchOverlay';
 import MenuDrawer, { MenuDestination } from './src/components/MenuDrawer';
 import BottomNavigation, { BottomTab } from './src/components/BottomNavigation';
 import { ConversationSummary, Partner, SessionUser } from './src/types/chat';
@@ -133,13 +132,19 @@ export default function App() {
   const lastBackPressRef = useRef<number>(0);
   const lastHomeRedirectRef = useRef<number>(0);
   const friendsRef = useRef(friends);
+  const conversationsRef = useRef(conversations);
   const conversationIdRef = useRef(conversationId);
   const incomingCallHandling = useRef<string | null>(null);
   const adAttempting = useRef(false);
   screenRef.current = screen;
   searchingRef.current = searching;
   friendsRef.current = friends;
+  conversationsRef.current = conversations;
   conversationIdRef.current = conversationId;
+
+  useEffect(() => api.onFriendRequestCancelled((receiverId) => {
+    setOutgoingRequests((current) => current.filter((id) => id !== receiverId));
+  }), []);
 
   const navigateTo = useCallback((next: Screen, options?: { replace?: boolean; reset?: boolean }) => {
     const current = screenRef.current;
@@ -270,6 +275,19 @@ export default function App() {
     if (!user) return;
     return api.connectRealtime((event) => {
       if (event.type === 'friend.added' || event.type === 'friend.requested') void refreshData().catch(showError);
+      if (event.type === 'message.created' && event.message?.conversationId) {
+        const conversation = conversationsRef.current.find((item) => item.id === event.message.conversationId);
+        const isFriendChat = conversation && friendsRef.current.some((friend) => friend.id === conversation.partner.id);
+        if (isFriendChat) {
+          const isOpen = screenRef.current === 'chat' && conversationIdRef.current === conversation.id;
+          void (async () => {
+            try {
+              if (isOpen) await api.markConversationRead(conversation.id);
+              setConversations(await api.getConversations());
+            } catch { /* keep the current unread count until the next refresh */ }
+          })();
+        }
+      }
       if (event.type === 'mail.received' || event.type === 'coins.received' || event.type === 'dating.mutual' || event.type === 'dating.liked') {
         void refreshCountsAndUser();
       }
@@ -394,6 +412,7 @@ export default function App() {
   }, [directCallUnlocked, navigateTo, requestedMode, user?.premium]);
 
   const findMatch = useCallback(async (): Promise<Partner | null> => {
+    if (nextSearchFromChat.current && !searchingRef.current) return null;
     const result = await api.createMatch(preference, requestedMode);
     if ('waiting' in result) {
       if (!searchingRef.current && screenRef.current !== 'matching') void api.leaveMatchQueue().catch(showError);
@@ -416,6 +435,11 @@ export default function App() {
     void api.leaveMatchQueue().catch(showError);
     if (nextSearchFromChat.current) {
       nextSearchFromChat.current = false;
+      setRandomChat(false);
+      setPartner(null);
+      setConversationId(null);
+      conversationIdRef.current = null;
+      setConversationCreatedAt(undefined);
       navigateTo('home', { reset: true });
     } else if (screenRef.current === 'matching') popPreviousScreen('home');
   }, [navigateTo, popPreviousScreen, showError]);
@@ -427,12 +451,12 @@ export default function App() {
         if (!(await verifyAds('start_chat'))) return;
         setPreference(selected);
         setPreferenceOpen(false);
-        // Stay on the SAME screen and show the in-place blooming logo animation!
         searchingRef.current = true;
-        setSearching(true);
+        setSearching(false);
+        navigateTo('matching');
       } catch (error) { showError(error); }
     })();
-  }, [presentDueAd, showError, verifyAds]);
+  }, [navigateTo, presentDueAd, showError, verifyAds]);
 
   const endCurrentMatch = useCallback(async () => {
     if (conversationId && randomChat) {
@@ -443,25 +467,23 @@ export default function App() {
 
   const nextMatch = useCallback(() => {
     void (async () => {
-      await endCurrentMatch();
-      setPartner(null);
-      setConversationId(null);
-      conversationIdRef.current = null;
-      setConversationCreatedAt(undefined);
       nextSearchFromChat.current = true;
+      searchingRef.current = false;
+      setSearching(true);
       try {
+        await endCurrentMatch();
         if (await verifyAds('start_chat')) {
           searchingRef.current = true;
-          setSearching(true);
-        }
+        } else cancelMatching();
       }
-      catch (error) { showError(error); }
+      catch (error) { showError(error); cancelMatching(); }
     })();
-  }, [endCurrentMatch, showError, verifyAds]);
+  }, [cancelMatching, endCurrentMatch, showError, verifyAds]);
 
   const openFriendChat = useCallback(async (person: Partner, initialCallMode?: CallMode) => {
     try {
       const result = await api.openConversation(person.id);
+      setConversations((current) => current.map((item) => item.partner.id === person.id ? { ...item, unreadCount: 0 } : item));
       const userIsPremium = Boolean(user?.premium);
       if (initialCallMode) {
         const unlocked =
@@ -680,6 +702,7 @@ export default function App() {
   const friendConversations = conversations.filter(
     (item, index, all) => friends.some((friend) => friend.id === item.partner.id) && all.findIndex((other) => other.partner.id === item.partner.id) === index
   );
+  const unreadChatCount = friendConversations.reduce((total, item) => total + (item.unreadCount ?? 0), 0);
 
   let content: React.ReactNode;
   if (screen === 'splash') content = <SplashScreen />;
@@ -693,6 +716,12 @@ export default function App() {
       currentUserAvatar={user.avatar}
       currentUserGender={user.gender}
       mode="Text"
+      searchingNext={searching && nextSearchFromChat.current}
+      matchingMode={requestedMode}
+      matchPreference={preference}
+      onFindNextMatch={findMatch}
+      onCancelNextSearch={cancelMatching}
+      onNextMatchFound={matchFound}
       initialCallMode={pendingCallMode}
       directCallUnlocked={directCallUnlocked}
       onInitialCallHandled={() => setPendingCallMode(undefined)}
@@ -802,6 +831,7 @@ export default function App() {
       premium={premium}
       onOpenRequests={() => { setFriendsInitialView('Requests'); navigateTo('chats'); void refreshData().catch(showError); }}
       onOpenLikes={() => { setLikedInitialTab('received'); navigateTo('liked'); }}
+      onOpenMailbox={(mailbox) => navigateTo(mailbox === 'creator' ? 'creator_mailbox' : 'mailbox')}
       onAddFriend={addFriend}
       onUnfriend={(person) => { setFriends((current) => current.filter((item) => item.id !== person.id)); }}
       onOpenChat={openFriendChat}
@@ -923,7 +953,7 @@ export default function App() {
           <KeyboardSafeView style={[styles.app, user?.theme === 'dark' && { backgroundColor: '#180F18' }]}>
             <StatusBar style={dark || user?.theme === 'dark' ? 'light' : 'dark'} />
             {content}
-            {showNavigation && !keyboard.visible && <BottomNavigation active={activeTab} onSelect={selectTab} />}
+            {showNavigation && !keyboard.visible && <BottomNavigation active={activeTab} unreadChats={unreadChatCount} onSelect={selectTab} />}
 
             <LaunchFlow
               step={launchStep}
@@ -977,15 +1007,6 @@ export default function App() {
               onSelect={startMatching}
               onSubscribe={() => openPlans('upgrade')}
               onSpendPoints={startMatching}
-            />
-
-            <BloomingMatchOverlay
-              visible={searching && launchStep === null}
-              mode={requestedMode}
-              preference={preference}
-              onFindMatch={findMatch}
-              onCancel={cancelMatching}
-              onMatch={matchFound}
             />
 
             <MenuDrawer

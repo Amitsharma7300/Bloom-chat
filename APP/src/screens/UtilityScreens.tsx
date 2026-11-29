@@ -4,7 +4,7 @@ import { ScrollView, Text, TouchableOpacity, View } from '../components/ThemedPr
 import { Ionicons } from '../components/ThemedPrimitives';
 import { LinearGradient } from '../components/ThemedPrimitives';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { NotificationItem, Partner } from '../types/chat';
+import { MailboxType, NotificationItem, Partner } from '../types/chat';
 import PersonAvatar from '../components/PersonAvatar';
 import ReportModal from '../components/ReportModal';
 import UserProfileModal from '../components/UserProfileModal';
@@ -165,11 +165,12 @@ function notifMeta(kind: string): { icon: keyof typeof Ionicons.glyphMap; bg: st
   }
 }
 
-export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenLikes, premium = false, onAddFriend, onUnfriend, onOpenChat, onBlock, onUpgradePremium, onCoinsSent }: {
+export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenLikes, onOpenMailbox, premium = false, onAddFriend, onUnfriend, onOpenChat, onBlock, onUpgradePremium, onCoinsSent }: {
   onBack: () => void;
   onAllRead?: () => void;
   onOpenRequests?: () => void;
   onOpenLikes?: () => void;
+  onOpenMailbox?: (mailbox: MailboxType) => void;
   premium?: boolean;
   onAddFriend?: (partner: Partner) => void | Promise<void>;
   onUnfriend?: (partner: Partner) => void | Promise<void>;
@@ -191,6 +192,8 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
   const openNotification = (kind: string) => {
     if (kind === 'friend_request') onOpenRequests?.();
     else if (kind === 'dating_like' || kind === 'dating_mutual' || kind === 'friend_accepted') onOpenLikes?.();
+    else if (kind === 'general_mail') onOpenMailbox?.('general');
+    else if (kind === 'creator_mail') onOpenMailbox?.('creator');
   };
 
   const load = useCallback(async () => {
@@ -243,9 +246,9 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
             const unread = !item.readAt;
             return (
               <View key={item.id} style={[styles.notificationRow, unread && styles.notificationUnread]}>
-                <View style={[styles.notificationIcon, { backgroundColor: meta.bg }]}>
+                <TouchableOpacity onPress={() => openNotification(item.kind)} activeOpacity={0.8} style={[styles.notificationIcon, { backgroundColor: meta.bg }]}>
                   <Ionicons name={meta.icon} size={20} color={meta.color} />
-                </View>
+                </TouchableOpacity>
                 <View style={{ flex: 1 }}>
                   <TouchableOpacity disabled={!item.actorId} onPress={() => { void openActorProfile(item.actorId); }}>
                     <Text style={styles.notificationItemTitle}>{item.title}</Text>

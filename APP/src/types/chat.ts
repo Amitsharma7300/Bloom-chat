@@ -86,6 +86,7 @@ export interface ConversationSummary {
   callUnlocks?: CallUnlocks;
   partner: Partner;
   lastMessage: string | null;
+  unreadCount?: number;
   updatedAt: string;
   endedAt: string | null;
 }

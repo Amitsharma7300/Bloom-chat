@@ -16,6 +16,8 @@ import { useScreenProtection } from '../lib/screenProtection';
 import { useKeyboard } from '../lib/useKeyboard';
 import { flagForCountry } from '../lib/location';
 import type { CallMode, CallRequest, IncomingCall } from '../components/CallOverlay.types';
+import BloomingMatchOverlay from '../components/BloomingMatchOverlay';
+import type { MatchPreference } from '../components/MatchPreferenceModal';
 
 const AUDIO_CALL_UNLOCK_SECONDS = 60; // 1 minute
 const VIDEO_CALL_UNLOCK_SECONDS = 120; // 2 minutes
@@ -52,6 +54,12 @@ interface Props {
   currentUserAvatar?: string;
   currentUserGender: Gender;
   mode: ChatMode;
+  searchingNext: boolean;
+  matchingMode: ChatMode;
+  matchPreference: MatchPreference;
+  onFindNextMatch: () => Promise<Partner | null>;
+  onCancelNextSearch: () => void;
+  onNextMatchFound: (partner: Partner) => void;
   topic: string;
   initialCallMode?: CallMode;
   directCallUnlocked?: CallMode | null;
@@ -89,6 +97,12 @@ export default function ChatScreen({
   currentUserAvatar,
   currentUserGender,
   mode,
+  searchingNext,
+  matchingMode,
+  matchPreference,
+  onFindNextMatch,
+  onCancelNextSearch,
+  onNextMatchFound,
   topic,
   initialCallMode,
   directCallUnlocked = null,
@@ -195,6 +209,7 @@ export default function ChatScreen({
     void api.getConversationDetails(conversationId).then((details) => {
       if (!active) return;
       setMessages(details.messages.map(toLocalMessage));
+      void api.markConversationRead(conversationId).catch(() => {});
       if (details.conversationCreatedAt) {
         const parsed = Date.parse(details.conversationCreatedAt);
         if (!Number.isNaN(parsed)) setStartedAtMs(parsed);
@@ -474,7 +489,18 @@ export default function ChatScreen({
         {header}
       </LinearGradient>
 
-      {mode === 'Text' ? (
+      {searchingNext ? (
+        <View style={styles.inlineSearch}>
+          <BloomingMatchOverlay
+            visible
+            mode={matchingMode}
+            preference={matchPreference}
+            onFindMatch={onFindNextMatch}
+            onCancel={onCancelNextSearch}
+            onMatch={onNextMatchFound}
+          />
+        </View>
+      ) : mode === 'Text' ? (
         <>
           <View style={styles.matchBanner}>
             <Ionicons name="flower-outline" size={14} color={palette.coral} />
@@ -838,6 +864,7 @@ const styles = StyleSheet.create({
   oneViewClose: { backgroundColor: palette.coral, paddingHorizontal: 20, paddingVertical: 13, borderRadius: 18, marginTop: 22 },
   oneViewCloseText: { color: '#FFFFFF', fontWeight: '800' },
   screen: { flex: 1, backgroundColor: palette.canvas },
+  inlineSearch: { flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden', backgroundColor: palette.canvas },
   top: { backgroundColor: palette.night },
   header: { minHeight: 74, paddingHorizontal: 10, paddingBottom: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
   headerLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
