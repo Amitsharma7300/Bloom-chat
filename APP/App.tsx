@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Platform, StyleSheet, View } from 'react-native';
+import { Alert, AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SplashScreen } from './src/screens/EntryScreens';
@@ -18,6 +18,8 @@ import MatchHistoryScreen from './src/screens/MatchHistoryScreen';
 import MailboxScreen from './src/screens/MailboxScreen';
 import FaqScreen from './src/screens/FaqScreen';
 import WalletScreen from './src/screens/WalletScreen';
+import LikedScreen from './src/screens/LikedScreen';
+import ReviewScreen from './src/screens/ReviewScreen';
 import { EndChatScreen, NotificationsScreen } from './src/screens/UtilityScreens';
 import LaunchFlow, { LaunchStep } from './src/components/LaunchFlow';
 import MatchPreferenceModal, { MatchPreference } from './src/components/MatchPreferenceModal';
@@ -25,7 +27,7 @@ import MenuDrawer, { MenuDestination } from './src/components/MenuDrawer';
 import BottomNavigation, { BottomTab } from './src/components/BottomNavigation';
 import { ConversationSummary, Partner, SessionUser } from './src/types/chat';
 import type { ChatMode } from './src/types/chat';
-import type { IncomingCall } from './src/components/CallOverlay.types';
+import type { CallMode, IncomingCall } from './src/components/CallOverlay.types';
 import {
   clearRegistration,
   loadGenderDoNotAsk,
@@ -37,8 +39,10 @@ import {
 import { useScreenProtection } from './src/lib/screenProtection';
 import * as api from './src/lib/api';
 import { AppearanceProvider } from './src/components/ThemedPrimitives';
+import KeyboardSafeView from './src/components/KeyboardSafeView';
 import AdBlockWarning from './src/components/AdBlockWarning';
 import { showDueAd } from './src/lib/ads';
+import { useKeyboard } from './src/lib/useKeyboard';
 
 type Screen =
   | 'splash'
@@ -53,6 +57,8 @@ type Screen =
   | 'nearby'
   | 'dating'
   | 'history'
+  | 'liked'
+  | 'review'
   | 'mailbox'
   | 'creator_mailbox'
   | 'blocked'
@@ -63,6 +69,8 @@ type Screen =
   | 'creator'
   | 'notifications';
 
+const NON_HISTORY_SCREENS: Screen[] = ['splash', 'matching', 'chat', 'end'];
+
 function previewParam(name: string) {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
   return new URLSearchParams(window.location.search).get(name);
@@ -72,7 +80,7 @@ function initialScreen(): Screen {
   const preview = previewParam('preview');
   const allowed: Screen[] = [
     'home', 'matching', 'chat', 'end', 'friends', 'chats', 'search', 'suggestions',
-    'nearby', 'dating', 'history', 'mailbox', 'creator_mailbox', 'blocked', 'faqs', 'wallet',
+    'nearby', 'dating', 'history', 'liked', 'review', 'mailbox', 'creator_mailbox', 'blocked', 'faqs', 'wallet',
     'settings', 'notifications',
   ];
   return allowed.includes(preview as Screen) ? preview as Screen : 'splash';
@@ -81,6 +89,7 @@ function initialScreen(): Screen {
 export default function App() {
   // Global screenshot protection across the app (reinforced on Chat & Dating/Like screens)
   useScreenProtection('bloom-global', true);
+  const keyboard = useKeyboard();
 
   const [screen, setScreen] = useState<Screen>(initialScreen);
   const [launchStep, setLaunchStep] = useState<LaunchStep>(null);
@@ -108,8 +117,13 @@ export default function App() {
   const [conversationCreatedAt, setConversationCreatedAt] = useState<string | undefined>(undefined);
   const [incomingCall, setIncomingCall] = useState<IncomingCall | null>(null);
   const [incomingConversationId, setIncomingConversationId] = useState<string | null>(null);
+  const [pendingCallMode, setPendingCallMode] = useState<CallMode | undefined>(undefined);
+  const [directCallUnlocked, setDirectCallUnlocked] = useState<CallMode | null>(null);
 
   const screenRef = useRef(screen);
+  const historyRef = useRef<Screen[]>([]);
+  const lastBackPressRef = useRef<number>(0);
+  const lastHomeRedirectRef = useRef<number>(0);
   const friendsRef = useRef(friends);
   const conversationIdRef = useRef(conversationId);
   const incomingCallHandling = useRef<string | null>(null);
@@ -117,6 +131,42 @@ export default function App() {
   screenRef.current = screen;
   friendsRef.current = friends;
   conversationIdRef.current = conversationId;
+
+  const navigateTo = useCallback((next: Screen, options?: { replace?: boolean; reset?: boolean }) => {
+    const current = screenRef.current;
+    if (options?.reset) {
+      historyRef.current = [];
+      screenRef.current = next;
+      setScreen(next);
+      return;
+    }
+    if (current === next) return;
+    if (!options?.replace && !NON_HISTORY_SCREENS.includes(current)) {
+      const stack = historyRef.current;
+      if (stack[stack.length - 1] !== current) {
+        stack.push(current);
+        if (stack.length > 40) stack.shift();
+      }
+    }
+    screenRef.current = next;
+    setScreen(next);
+  }, []);
+
+  const popPreviousScreen = useCallback((fallback: Screen = 'home') => {
+    const current = screenRef.current;
+    const stack = historyRef.current;
+    let prev: Screen | undefined;
+    while (stack.length > 0) {
+      const candidate = stack.pop()!;
+      if (candidate !== current && !NON_HISTORY_SCREENS.includes(candidate)) {
+        prev = candidate;
+        break;
+      }
+    }
+    const target = prev ?? fallback;
+    screenRef.current = target;
+    setScreen(target);
+  }, []);
 
   const showError = useCallback((error: unknown) => {
     const message = error instanceof Error ? error.message : 'Please try again.';
@@ -182,7 +232,7 @@ export default function App() {
           setGender(registeredGender);
           if (registeredGender && !savedGender) void saveRegisteredGender(registeredGender);
           setUser(savedUser);
-          setScreen('home');
+          navigateTo('home', { reset: true });
           if (savedUser) {
             try { await refreshData(); } catch (error) { showError(error); }
             void verifyAds('launch').catch(showError);
@@ -198,14 +248,14 @@ export default function App() {
         }
       ).catch((error) => {
         if (active) {
-          setScreen('home');
+          navigateTo('home', { reset: true });
           setLaunchStep('terms');
           showError(error);
         }
       });
     }, 900);
     return () => { active = false; clearTimeout(timer); };
-  }, [refreshData, screen, showError, verifyAds]);
+  }, [navigateTo, refreshData, screen, showError, verifyAds]);
 
   useEffect(() => {
     if (!user) return;
@@ -218,15 +268,16 @@ export default function App() {
       if (event.type === 'conversation.expired' && event.conversationId) {
         setConversations((current) => current.filter((item) => item.id !== event.conversationId));
         if (event.conversationId === conversationIdRef.current && screenRef.current === 'chat') {
-          setRandomChat(false); setPartner(null); setConversationId(null); setConversationCreatedAt(undefined); setScreen('home');
+          setRandomChat(false); setPartner(null); setConversationId(null); conversationIdRef.current = null; setConversationCreatedAt(undefined); popPreviousScreen('home');
         }
       }
       if (event.type === 'match.ended' && event.conversationId === conversationIdRef.current && screenRef.current === 'chat') {
         setRandomChat(false);
         setPartner(null);
         setConversationId(null);
+        conversationIdRef.current = null;
         setConversationCreatedAt(undefined);
-        setScreen('matching');
+        navigateTo('matching', { replace: true });
       }
       if (event.type === 'match.invite' && event.conversationId && !(screenRef.current === 'chat' && conversationIdRef.current === event.conversationId)) {
         const matchedConversationId = String(event.conversationId);
@@ -243,7 +294,7 @@ export default function App() {
           setConversationCreatedAt(conversation.createdAt ?? event.createdAt ?? new Date().toISOString());
           setIncomingCall(null);
           setIncomingConversationId(null);
-          setScreen('chat');
+          navigateTo('chat', { replace: true });
         }).catch(showError);
       }
       if (event.type === 'call.invite' && event.conversationId && event.fromUserId && !(screenRef.current === 'chat' && conversationIdRef.current === event.conversationId)) {
@@ -260,11 +311,11 @@ export default function App() {
           setConversationCreatedAt(conversation.createdAt);
           setIncomingConversationId(conversation.id);
           setIncomingCall({ callId, mode: event.payload?.mode === 'Video' ? 'Video' : 'Voice' });
-          setScreen('chat');
+          navigateTo('chat');
         }).catch(showError).finally(() => { incomingCallHandling.current = null; });
       }
     });
-  }, [user?.id, refreshData, refreshCountsAndUser, showError, presentDueAd]);
+  }, [user?.id, navigateTo, popPreviousScreen, refreshData, refreshCountsAndUser, showError, presentDueAd]);
 
   useEffect(() => {
     if (!user) return;
@@ -281,8 +332,9 @@ export default function App() {
           setRandomChat(false);
           setPartner(null);
           setConversationId(null);
+          conversationIdRef.current = null;
           setConversationCreatedAt(undefined);
-          setScreen('home');
+          popPreviousScreen('home');
         }
       } catch {
         // A temporary connection loss should not interrupt an open chat.
@@ -300,7 +352,7 @@ export default function App() {
       if (AppState.currentState === 'active') void reconcileConversations();
     }, 60_000);
     return () => { active = false; subscription.remove(); clearInterval(timer); };
-  }, [user?.id, presentDueAd, verifyAds, refreshCountsAndUser]);
+  }, [user?.id, popPreviousScreen, presentDueAd, verifyAds, refreshCountsAndUser]);
 
   const register = useCallback(async (selectedGender: RegisteredGender) => {
     const nextUser = await api.createSession(selectedGender);
@@ -311,14 +363,19 @@ export default function App() {
     return nextUser;
   }, [refreshData, showError]);
 
-  const goHome = useCallback(() => { setScreen('home'); }, []);
+  const goHome = useCallback(() => { navigateTo('home', { reset: true }); }, [navigateTo]);
   const clearIncomingCall = useCallback(() => { setIncomingCall(null); setIncomingConversationId(null); }, []);
   const matchFound = useCallback((person: Partner) => {
     setPeople((current) => current.filter((item) => item.id !== person.id));
     setPartner(person);
     setRandomChat(true);
-    setScreen('chat');
-  }, []);
+    if (requestedMode === 'Voice' || requestedMode === 'Video') {
+      if (user?.premium || directCallUnlocked === requestedMode || directCallUnlocked === 'Video') {
+        setPendingCallMode(requestedMode);
+      }
+    }
+    navigateTo('chat', { replace: true });
+  }, [directCallUnlocked, navigateTo, requestedMode, user?.premium]);
 
   const findMatch = useCallback(async (): Promise<Partner | null> => {
     const result = await api.createMatch(preference, requestedMode);
@@ -337,7 +394,11 @@ export default function App() {
     return result.partner;
   }, [preference, requestedMode, showError]);
 
-  const cancelMatching = useCallback(() => { screenRef.current = 'home'; void api.leaveMatchQueue().catch(showError); setScreen('home'); }, [showError]);
+  const cancelMatching = useCallback(() => {
+    void api.leaveMatchQueue().catch(showError);
+    popPreviousScreen('home');
+  }, [popPreviousScreen, showError]);
+
   const startMatching = useCallback((selected: MatchPreference) => {
     void (async () => {
       try {
@@ -345,10 +406,10 @@ export default function App() {
         if (!(await verifyAds('start_chat'))) return;
         setPreference(selected);
         setPreferenceOpen(false);
-        setScreen('matching');
+        navigateTo('matching');
       } catch (error) { showError(error); }
     })();
-  }, [presentDueAd, showError, verifyAds]);
+  }, [navigateTo, presentDueAd, showError, verifyAds]);
 
   const endCurrentMatch = useCallback(async () => {
     if (conversationId && randomChat) {
@@ -362,22 +423,62 @@ export default function App() {
       await endCurrentMatch();
       setPartner(null);
       setConversationId(null);
+      conversationIdRef.current = null;
       setConversationCreatedAt(undefined);
-      try { if (await verifyAds('start_chat')) setScreen('matching'); else setScreen('home'); }
-      catch (error) { showError(error); setScreen('home'); }
+      try {
+        if (await verifyAds('start_chat')) navigateTo('matching', { replace: true });
+        else popPreviousScreen('home');
+      }
+      catch (error) { showError(error); popPreviousScreen('home'); }
     })();
-  }, [endCurrentMatch, showError, verifyAds]);
+  }, [endCurrentMatch, navigateTo, popPreviousScreen, showError, verifyAds]);
 
-  const openFriendChat = useCallback(async (person: Partner) => {
+  const openFriendChat = useCallback(async (person: Partner, initialCallMode?: CallMode) => {
     try {
       const result = await api.openConversation(person.id);
+      const userIsPremium = Boolean(user?.premium);
+      if (initialCallMode) {
+        const unlocked =
+          userIsPremium ||
+          (initialCallMode === 'Voice' ? result.callUnlocks.audioUnlocked : result.callUnlocks.videoUnlocked);
+        if (!unlocked) {
+          const remaining = initialCallMode === 'Voice'
+            ? result.callUnlocks.audioRemainingSeconds
+            : result.callUnlocks.videoRemainingSeconds;
+          const mins = Math.floor(remaining / 60);
+          const secs = remaining % 60;
+          const timeLeft = `${mins}:${String(secs).padStart(2, '0')}`;
+          Alert.alert(
+            initialCallMode === 'Video' ? 'Video Call — 5 Min Chat or Premium' : 'Audio Call — 3 Min Chat or Premium',
+            `Free users unlock ${initialCallMode === 'Video' ? 'Video' : 'Audio'} Call after ${initialCallMode === 'Video' ? '5' : '3'} minutes of chatting (${timeLeft} remaining). Upgrade to Bloom Premium to call immediately without waiting.`,
+            [
+              {
+                text: 'Open Text Chat',
+                onPress: () => {
+                  setPartner(result.partner);
+                  setRandomChat(false);
+                  conversationIdRef.current = result.conversationId;
+                  setConversationId(result.conversationId);
+                  setConversationCreatedAt(result.createdAt);
+                  setPendingCallMode(undefined);
+                  navigateTo('chat');
+                },
+              },
+              { text: 'Get Premium', onPress: () => openPlans('upgrade') },
+            ]
+          );
+          return;
+        }
+      }
       setPartner(result.partner);
       setRandomChat(false);
+      conversationIdRef.current = result.conversationId;
       setConversationId(result.conversationId);
       setConversationCreatedAt(result.createdAt);
-      setScreen('chat');
+      setPendingCallMode(initialCallMode);
+      navigateTo('chat');
     } catch (error) { showError(error); }
-  }, [showError]);
+  }, [navigateTo, showError, user?.premium]);
 
   const addFriend = useCallback(async (person: Partner) => {
     try {
@@ -402,9 +503,16 @@ export default function App() {
       await api.blockUser(person.id);
       setFriends((current) => current.filter((item) => item.id !== person.id));
       setPeople((current) => current.filter((item) => item.id !== person.id));
-      if (screenRef.current === 'chat' || screenRef.current === 'end') setScreen('home');
+      if (screenRef.current === 'chat' || screenRef.current === 'end') {
+        setRandomChat(false);
+        setPartner(null);
+        setConversationId(null);
+        conversationIdRef.current = null;
+        setConversationCreatedAt(undefined);
+        popPreviousScreen('home');
+      }
     } catch (error) { showError(error); }
-  }, [showError]);
+  }, [popPreviousScreen, showError]);
 
   const sharePoints = useCallback(async (person: Partner, amount: number) => {
     try { const nextUser = await api.transferPoints(person.id, amount); setUser(nextUser); }
@@ -412,16 +520,121 @@ export default function App() {
   }, [showError]);
 
   const openPlans = (origin: 'launch' | 'upgrade') => { setPlanOrigin(origin); setPreferenceOpen(false); setLaunchStep('plans'); };
-  const finishPlans = async (subscribed: boolean, _plan = 'monthly') => {
+  const finishPlans = useCallback(async (subscribed: boolean, _plan = 'monthly') => {
     if (subscribed) {
       Alert.alert('Premium billing is coming soon', 'Bloom will not activate a test subscription. Play Store and App Store billing must be connected before real purchases are enabled.');
       return;
     }
     setLaunchStep(planOrigin === 'launch' ? 'start' : null);
-  };
+  }, [planOrigin]);
+
+  const goBack = useCallback((): boolean => {
+    if (menuOpen) {
+      setMenuOpen(false);
+      return true;
+    }
+    if (preferenceOpen) {
+      setPreferenceOpen(false);
+      return true;
+    }
+    if (adWarning) {
+      return true;
+    }
+    if (launchStep === 'plans') {
+      void finishPlans(false);
+      return true;
+    }
+    if (launchStep !== null) {
+      return true;
+    }
+    const current = screenRef.current;
+    if (current === 'splash') return true;
+
+    const nowMs = Date.now();
+    // Double-click Back on any non-Home page navigates directly to Home
+    if (current !== 'home') {
+      const isDoubleBack = nowMs - lastBackPressRef.current < 450;
+      if (isDoubleBack) {
+        lastBackPressRef.current = 0;
+        lastHomeRedirectRef.current = nowMs;
+        if (current === 'matching') void api.leaveMatchQueue().catch(showError);
+        if (current === 'chat') {
+          if (randomChat) void endCurrentMatch();
+          setPartner(null);
+          setConversationId(null);
+          conversationIdRef.current = null;
+          setConversationCreatedAt(undefined);
+          setIncomingCall(null);
+          setIncomingConversationId(null);
+          setPendingCallMode(undefined);
+        }
+        if (current === 'end') {
+          setPartner(null);
+          setConversationId(null);
+          conversationIdRef.current = null;
+          setConversationCreatedAt(undefined);
+        }
+        navigateTo('home', { reset: true });
+        return true;
+      }
+      lastBackPressRef.current = nowMs;
+    }
+
+    if (current === 'matching') {
+      void api.leaveMatchQueue().catch(showError);
+      popPreviousScreen('home');
+      return true;
+    }
+    if (current === 'chat') {
+      if (randomChat) void endCurrentMatch();
+      setPartner(null);
+      setConversationId(null);
+      conversationIdRef.current = null;
+      setConversationCreatedAt(undefined);
+      setIncomingCall(null);
+      setIncomingConversationId(null);
+      setPendingCallMode(undefined);
+      popPreviousScreen('home');
+      return true;
+    }
+    if (current === 'end') {
+      setPartner(null);
+      setConversationId(null);
+      conversationIdRef.current = null;
+      setConversationCreatedAt(undefined);
+      popPreviousScreen('home');
+      return true;
+    }
+    if (historyRef.current.length > 0) {
+      popPreviousScreen('home');
+      return true;
+    }
+    if (current !== 'home') {
+      lastHomeRedirectRef.current = nowMs;
+      navigateTo('home', { reset: true });
+      return true;
+    }
+    // Prevent accidental app closure right after returning/double-backing to Home
+    if (nowMs - lastHomeRedirectRef.current < 1000) {
+      return true;
+    }
+    return false;
+  }, [adWarning, endCurrentMatch, finishPlans, launchStep, menuOpen, navigateTo, popPreviousScreen, preferenceOpen, randomChat, showError]);
+
+  const goBackRef = useRef(goBack);
+  goBackRef.current = goBack;
+
+  const handleBack = useCallback(() => {
+    goBackRef.current();
+  }, []);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => goBackRef.current());
+    return () => subscription.remove();
+  }, []);
 
   const navigateMenu = async (destination: MenuDestination) => {
-    setScreen(destination);
+    navigateTo(destination);
     try {
       if (destination === 'friends' || destination === 'chats') await refreshData();
       if (destination === 'search' || destination === 'suggestions') setPeople(await api.getPeople());
@@ -448,6 +661,9 @@ export default function App() {
       currentUserAvatar={user.avatar}
       currentUserGender={user.gender}
       mode="Text"
+      initialCallMode={pendingCallMode}
+      directCallUnlocked={directCallUnlocked}
+      onInitialCallHandled={() => setPendingCallMode(undefined)}
       incomingCall={incomingConversationId === conversationId ? incomingCall : null}
       onIncomingCallHandled={clearIncomingCall}
       topic={`${preference} match`}
@@ -461,23 +677,26 @@ export default function App() {
       onBlock={() => blockPartner(partner)}
       onUserUpdate={setUser}
       onCoinsSent={() => { void refreshCountsAndUser(); }}
-      onEnd={() => { setScreen('end'); void endCurrentMatch(); }}
+      onBack={handleBack}
+      onEnd={() => { navigateTo('end', { replace: true }); void endCurrentMatch(); }}
       onNext={nextMatch}
     />
   );
-  else if (screen === 'end' && partner) content = <EndChatScreen partner={partner} conversationId={conversationId ?? undefined} onNext={nextMatch} onHome={goHome} onBlock={blockPartner} />;
-  else if (screen === 'friends') content = <FriendsScreen key="friends" initialView="Friends" premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={goHome} onOpenChat={openFriendChat} onOpenBlocked={() => setScreen('blocked')} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'chats') content = <FriendsScreen key="chats" initialView="Chats" premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={goHome} onOpenChat={openFriendChat} onOpenBlocked={() => setScreen('blocked')} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'search') content = <PeopleScreen key="search" title="Explore" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={goHome} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => setScreen('nearby')} onOpenDating={() => setScreen('dating')} onOpenHistory={() => setScreen('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'suggestions') content = <PeopleScreen key="suggestions" title="Add New Friend" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={goHome} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => setScreen('nearby')} onOpenDating={() => setScreen('dating')} onOpenHistory={() => setScreen('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'nearby' && user) content = <NearbyScreen user={user} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={goHome} onUserUpdate={setUser} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'dating') content = <DatingCardsScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={goHome} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'history') content = <MatchHistoryScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={goHome} onUpgradePremium={() => openPlans('upgrade')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'mailbox') content = <MailboxScreen key="mailbox-general" initialMailbox="general" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={goHome} onOpenCreator={() => setScreen('creator')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'creator_mailbox') content = <MailboxScreen key="mailbox-creator" initialMailbox="creator" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={goHome} onOpenCreator={() => setScreen('creator')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'blocked') content = <BlockedUsersScreen onBack={goHome} onUnblocked={() => { void refreshData().catch(() => {}); }} />;
-  else if (screen === 'faqs') content = <FaqScreen onBack={goHome} />;
-  else if (screen === 'wallet') content = <WalletScreen friends={friends} people={people} onBack={goHome} onOpenCreator={() => setScreen('creator')} onBalanceChanged={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'end' && partner) content = <EndChatScreen partner={partner} conversationId={conversationId ?? undefined} onNext={nextMatch} onBack={handleBack} onHome={goHome} onBlock={blockPartner} />;
+  else if (screen === 'friends') content = <FriendsScreen key="friends" initialView="Friends" premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={handleBack} onOpenChat={openFriendChat} onOpenBlocked={() => navigateTo('blocked')} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'chats') content = <FriendsScreen key="chats" initialView="Chats" premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={handleBack} onOpenChat={openFriendChat} onOpenBlocked={() => navigateTo('blocked')} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'search') content = <PeopleScreen key="search" title="Explore" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'suggestions') content = <PeopleScreen key="suggestions" title="Add New Friend" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'nearby' && user) content = <NearbyScreen user={user} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onUserUpdate={setUser} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'dating') content = <DatingCardsScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'history') content = <MatchHistoryScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onUpgradePremium={() => openPlans('upgrade')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'liked') content = <LikedScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'review') content = <ReviewScreen onBack={handleBack} />;
+  else if (screen === 'mailbox') content = <MailboxScreen key="mailbox-general" initialMailbox="general" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onOpenCreator={() => navigateTo('creator')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'creator_mailbox') content = <MailboxScreen key="mailbox-creator" initialMailbox="creator" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onOpenCreator={() => navigateTo('creator')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'blocked') content = <BlockedUsersScreen onBack={handleBack} onUnblocked={() => { void refreshData().catch(() => {}); }} />;
+  else if (screen === 'faqs') content = <FaqScreen onBack={handleBack} />;
+  else if (screen === 'wallet') content = <WalletScreen friends={friends} people={people} onBack={handleBack} onOpenCreator={() => navigateTo('creator')} onBalanceChanged={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'settings') content = (
     <SettingsScreen
       theme={user?.theme ?? 'light'}
@@ -487,13 +706,15 @@ export default function App() {
         const updated = await api.updateLocation({ locationConsent: consent });
         setUser(updated);
       }}
-      onOpenBlocked={() => setScreen('blocked')}
-      onOpenFaq={() => setScreen('faqs')}
+      onOpenProfile={() => navigateTo('profile')}
+      onOpenLiked={() => navigateTo('liked')}
+      onOpenBlocked={() => navigateTo('blocked')}
+      onOpenFaq={() => navigateTo('faqs')}
       onPreferences={async (preferences) => {
         const updated = await api.updatePreferences(preferences);
         setUser(updated);
       }}
-      onBack={goHome}
+      onBack={handleBack}
       onRestart={async () => {
         await Promise.all([clearRegistration(), api.clearApiSession()]);
         setGender(null);
@@ -502,13 +723,14 @@ export default function App() {
         setConversations([]);
         setPartner(null);
         setConversationId(null);
+        conversationIdRef.current = null;
         setConversationCreatedAt(undefined);
         setIncomingCall(null);
         setIncomingConversationId(null);
         setPreferenceOpen(false);
         setMenuOpen(false);
         setReturningGenderCheck(false);
-        setScreen('home');
+        navigateTo('home', { reset: true });
         setLaunchStep('terms');
       }}
     />
@@ -518,30 +740,30 @@ export default function App() {
       user={user}
       unreadGeneralMail={unreadGeneralMail}
       unreadCreatorMail={unreadCreatorMail}
-      onBack={goHome}
-      onSettings={() => setScreen('settings')}
+      onBack={handleBack}
+      onSettings={() => navigateTo('settings')}
       onFindMatch={() => { setRequestedMode('Text'); setPreferenceOpen(true); }}
       onUserUpdate={setUser}
-      onOpenMailbox={() => setScreen('mailbox')}
-      onOpenCreatorMailbox={() => setScreen('creator_mailbox')}
-      onOpenWallet={() => setScreen('wallet')}
-      onOpenCreator={() => setScreen('creator')}
-      onOpenBlocked={() => setScreen('blocked')}
-      onOpenFaq={() => setScreen('faqs')}
+      onOpenMailbox={() => navigateTo('mailbox')}
+      onOpenCreatorMailbox={() => navigateTo('creator_mailbox')}
+      onOpenWallet={() => navigateTo('wallet')}
+      onOpenCreator={() => navigateTo('creator')}
+      onOpenBlocked={() => navigateTo('blocked')}
+      onOpenFaq={() => navigateTo('faqs')}
     />
   );
   else if (screen === 'creator' && user) content = (
     <CreatorScreen
       unreadCreatorMail={unreadCreatorMail}
-      onBack={goHome}
-      onOpenCreatorMailbox={() => setScreen('creator_mailbox')}
-      onOpenWallet={() => setScreen('wallet')}
+      onBack={handleBack}
+      onOpenCreatorMailbox={() => navigateTo('creator_mailbox')}
+      onOpenWallet={() => navigateTo('wallet')}
       onBalanceChanged={() => { void refreshCountsAndUser(); }}
     />
   );
   else if (screen === 'notifications') content = (
     <NotificationsScreen
-      onBack={goHome}
+      onBack={handleBack}
       onAllRead={() => setUnreadNotifications(0)}
     />
   );
@@ -557,16 +779,70 @@ export default function App() {
       onOpenMenu={() => setMenuOpen(true)}
       onStartChat={(mode) => {
         if (!user) { setLaunchStep('terms'); return; }
-        void verifyAds('start_chat').then((allowed) => {
-          if (allowed) { setRequestedMode(mode); setPreferenceOpen(true); }
-        }).catch(showError);
+        if (mode === 'Text') {
+          setDirectCallUnlocked(null);
+          void verifyAds('start_chat').then((allowed) => {
+            if (allowed) { setRequestedMode('Text'); setPreferenceOpen(true); }
+          }).catch(showError);
+          return;
+        }
+        // Direct Voice / Video from Homepage requires active Premium OR Coins (10 Coins for Voice, 20 Coins for Video).
+        // Text chat remains completely free with the 3m Audio / 5m Video unlock timer unchanged.
+        if (premium) {
+          setDirectCallUnlocked(mode);
+          void verifyAds('start_chat').then((allowed) => {
+            if (allowed) { setRequestedMode(mode); setPreferenceOpen(true); }
+          }).catch(showError);
+          return;
+        }
+        const cost = mode === 'Video' ? 20 : 10;
+        const waitMins = mode === 'Video' ? 5 : 3;
+        Alert.alert(
+          `Direct ${mode} Call`,
+          `Text chat is free (${mode === 'Video' ? 'Video' : 'Audio'} unlocks after ${waitMins} minutes of chatting). To start a Direct ${mode} Call right away, use ${cost} Coins (balance: ${coins} Coins) or upgrade to Bloom Premium.`,
+          [
+            {
+              text: coins >= cost ? `Use ${cost} Coins` : `Get Coins (${cost} needed)`,
+              onPress: () => {
+                if (coins < cost) {
+                  navigateTo('wallet');
+                  return;
+                }
+                void (async () => {
+                  try {
+                    const allowed = await verifyAds('start_chat');
+                    if (!allowed) return;
+                    await api.unlockDirectCall(mode);
+                    await refreshCountsAndUser();
+                    setDirectCallUnlocked(mode);
+                    setRequestedMode(mode);
+                    setPreferenceOpen(true);
+                  } catch (error) {
+                    showError(error);
+                  }
+                })();
+              },
+            },
+            { text: 'Get Premium', onPress: () => openPlans('upgrade') },
+            {
+              text: 'Free Text Chat',
+              style: 'cancel',
+              onPress: () => {
+                setDirectCallUnlocked(null);
+                void verifyAds('start_chat').then((allowed) => {
+                  if (allowed) { setRequestedMode('Text'); setPreferenceOpen(true); }
+                }).catch(showError);
+              },
+            },
+          ]
+        );
       }}
-      onOpenNotifications={() => setScreen('notifications')}
-      onOpenNearby={() => setScreen('nearby')}
-      onOpenDating={() => setScreen('dating')}
-      onOpenHistory={() => setScreen('history')}
-      onOpenWallet={() => setScreen('wallet')}
-      onOpenFaq={() => setScreen('faqs')}
+      onOpenNotifications={() => navigateTo('notifications')}
+      onOpenNearby={() => navigateTo('nearby')}
+      onOpenDating={() => navigateTo('dating')}
+      onOpenHistory={() => navigateTo('history')}
+      onOpenWallet={() => navigateTo('wallet')}
+      onOpenFaq={() => navigateTo('faqs')}
       onAddFriend={addFriend}
       onOpenChat={openFriendChat}
       onBlock={blockPartner}
@@ -578,21 +854,21 @@ export default function App() {
   const dark = screen === 'splash' || screen === 'matching';
   const navigationScreens: Screen[] = [
     'home', 'friends', 'chats', 'search', 'suggestions', 'nearby', 'dating',
-    'history', 'mailbox', 'creator_mailbox', 'blocked', 'faqs', 'wallet',
+    'history', 'liked', 'review', 'mailbox', 'creator_mailbox', 'blocked', 'faqs', 'wallet',
     'settings', 'profile', 'creator', 'notifications',
   ];
   const showNavigation = Boolean(user && !launchStep && navigationScreens.includes(screen));
   const activeTab: BottomTab =
     screen === 'friends' ? 'friends'
       : screen === 'chats' ? 'chats'
-        : screen === 'search' || screen === 'suggestions' || screen === 'nearby' || screen === 'dating' ? 'search'
-          : screen === 'profile' || screen === 'settings' || screen === 'creator' || screen === 'wallet' || screen === 'mailbox' || screen === 'creator_mailbox' || screen === 'blocked' || screen === 'faqs' || screen === 'history' ? 'profile'
+        : screen === 'search' || screen === 'suggestions' || screen === 'nearby' || screen === 'dating' || screen === 'liked' ? 'search'
+          : screen === 'profile' || screen === 'settings' || screen === 'creator' || screen === 'wallet' || screen === 'mailbox' || screen === 'creator_mailbox' || screen === 'blocked' || screen === 'faqs' || screen === 'history' || screen === 'review' ? 'profile'
             : 'home';
 
   const selectTab = (tab: BottomTab) => {
     setMenuOpen(false);
     if (tab === 'home') { goHome(); return; }
-    if (tab === 'profile') { setScreen('profile'); return; }
+    if (tab === 'profile') { navigateTo('profile'); return; }
     void navigateMenu(tab as MenuDestination);
   };
 
@@ -600,10 +876,10 @@ export default function App() {
     <SafeAreaProvider>
       <AppearanceProvider value={{ theme: user?.theme ?? 'light', fontScale: user?.fontScale ?? 1 }}>
         <View style={[styles.desktop, user?.theme === 'dark' && { backgroundColor: '#180F18' }]}>
-          <View style={[styles.app, user?.theme === 'dark' && { backgroundColor: '#180F18' }]}>
+          <KeyboardSafeView style={[styles.app, user?.theme === 'dark' && { backgroundColor: '#180F18' }]}>
             <StatusBar style={dark || user?.theme === 'dark' ? 'light' : 'dark'} />
             {content}
-            {showNavigation && <BottomNavigation active={activeTab} onSelect={selectTab} />}
+            {showNavigation && !keyboard.visible && <BottomNavigation active={activeTab} onSelect={selectTab} />}
 
             <LaunchFlow
               step={launchStep}
@@ -668,7 +944,7 @@ export default function App() {
               unreadCreatorMail={unreadCreatorMail}
               onClose={() => setMenuOpen(false)}
               onNavigate={(destination) => {
-                if (destination === 'profile') { setScreen('profile'); return; }
+                if (destination === 'profile') { navigateTo('profile'); return; }
                 void navigateMenu(destination);
               }}
             />
@@ -684,7 +960,7 @@ export default function App() {
               }}
               onPremium={() => { setAdWarning(false); openPlans('upgrade'); }}
             />
-          </View>
+          </KeyboardSafeView>
         </View>
       </AppearanceProvider>
     </SafeAreaProvider>

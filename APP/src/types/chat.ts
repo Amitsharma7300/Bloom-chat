@@ -167,3 +167,17 @@ export interface CoinVoucherItem {
   relation: 'created' | 'redeemed';
   redeemedByName: string | null;
 }
+
+export interface LikedPerson extends Partner {
+  likeKind: 'like' | 'super';
+  likedAt: string;
+  mutual: boolean;
+}
+
+export interface ReviewItem {
+  id: string;
+  rating: number;
+  category: string;
+  comment: string;
+  createdAt: string;
+}

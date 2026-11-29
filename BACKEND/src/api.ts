@@ -364,7 +364,7 @@ api.post('/matches', (request, response) => {
     const active = db.prepare('SELECT user_a, user_b, created_at FROM conversations WHERE id = ? AND ended_at IS NULL').get(activeId) as { user_a: string; user_b: string; created_at: string } | undefined;
     if (active) {
       const partner = userById(active.user_a === user.id ? active.user_b : active.user_a) as UserRow;
-      return response.json({ conversationId: activeId, createdAt: active.created_at, callUnlocks: callUnlockStatus(active.created_at), partner: publicUser(partner, user), user: privateUser(user) });
+      return response.json({ conversationId: activeId, createdAt: active.created_at, callUnlocks: callUnlockStatus(active.created_at, isPremium(user), user.id), partner: publicUser(partner, user), user: privateUser(user) });
     }
     releaseMatch(activeId);
   }
@@ -398,7 +398,7 @@ api.post('/matches', (request, response) => {
   })();
   reserveMatch(user.id, partner.id, conversationId);
   publishToUser(partner.id, { type: 'match.invite', conversationId, fromUserId: user.id, createdAt: timestamp, at: timestamp });
-  response.status(201).json({ conversationId, createdAt: timestamp, callUnlocks: callUnlockStatus(timestamp), partner: publicUser(partner, user), user: privateUser(refreshUser(user.id)) });
+  response.status(201).json({ conversationId, createdAt: timestamp, callUnlocks: callUnlockStatus(timestamp, isPremium(user), user.id), partner: publicUser(partner, user), user: privateUser(refreshUser(user.id)) });
 });
 
 api.delete('/matches/waiting', (request, response) => {
@@ -672,6 +672,45 @@ api.patch('/notifications/read-all', (request, response) => {
   response.status(204).end();
 });
 
+// Liked List (Sent, Received, Mutual)
+api.get('/likes', (request, response) => {
+  const user = auth(request);
+  const sentRows = db.prepare(`
+    SELECT u.*, l.kind AS like_kind, l.created_at AS liked_at
+    FROM likes l
+    JOIN users u ON u.id = l.liked_id
+    WHERE l.user_id = ?
+    ORDER BY l.created_at DESC
+    LIMIT 100
+  `).all(user.id) as (UserRow & { like_kind: 'like' | 'super'; liked_at: string })[];
+
+  const receivedRows = db.prepare(`
+    SELECT u.*, l.kind AS like_kind, l.created_at AS liked_at
+    FROM likes l
+    JOIN users u ON u.id = l.user_id
+    WHERE l.liked_id = ?
+    ORDER BY l.created_at DESC
+    LIMIT 100
+  `).all(user.id) as (UserRow & { like_kind: 'like' | 'super'; liked_at: string })[];
+
+  const sentIds = new Set(sentRows.map((r) => r.id));
+  const receivedIds = new Set(receivedRows.map((r) => r.id));
+
+  const mapRow = (row: UserRow & { like_kind: 'like' | 'super'; liked_at: string }) => ({
+    ...publicUser(row, user),
+    online: isUserOnline(row.id),
+    likeKind: row.like_kind,
+    likedAt: row.liked_at,
+    mutual: sentIds.has(row.id) && receivedIds.has(row.id),
+  });
+
+  const sent = sentRows.filter((row) => !isBlockedBetween(user.id, row.id)).map(mapRow);
+  const received = receivedRows.filter((row) => !isBlockedBetween(user.id, row.id)).map(mapRow);
+  const mutual = sent.filter((item) => item.mutual);
+
+  response.json({ sent, received, mutual });
+});
+
 api.post('/likes/:likedId', (request, response) => {
   const body = parse(z.object({ kind: z.enum(['like', 'super']) }), request.body, response); if (!body) return;
   const user = auth(request); const liked = userById(request.params.likedId);
@@ -680,6 +719,46 @@ api.post('/likes/:likedId', (request, response) => {
   db.prepare(`INSERT INTO likes (user_id, liked_id, kind, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, liked_id) DO UPDATE SET kind=excluded.kind, created_at=excluded.created_at`).run(user.id, liked.id, body.kind, now());
   const mutual = Boolean(db.prepare('SELECT 1 FROM likes WHERE user_id = ? AND liked_id = ?').get(liked.id, user.id));
   response.status(201).json({ liked: true, mutual });
+});
+
+api.delete('/likes/:likedId', (request, response) => {
+  const user = auth(request);
+  db.prepare('DELETE FROM likes WHERE user_id = ? AND liked_id = ?').run(user.id, request.params.likedId);
+  response.status(204).end();
+});
+
+// App Reviews & Feedback
+api.get('/reviews/me', (request, response) => {
+  const user = auth(request);
+  const rows = db.prepare('SELECT * FROM reviews WHERE user_id = ? ORDER BY created_at DESC LIMIT 30').all(user.id) as {
+    id: string; rating: number; category: string; comment: string; created_at: string;
+  }[];
+  response.json({
+    reviews: rows.map((row) => ({
+      id: row.id,
+      rating: row.rating,
+      category: row.category,
+      comment: row.comment,
+      createdAt: row.created_at,
+    })),
+  });
+});
+
+api.post('/reviews', (request, response) => {
+  const body = parse(z.object({
+    rating: z.number().int().min(1).max(5),
+    category: z.string().trim().min(2).max(60).default('App Experience'),
+    comment: z.string().trim().max(1000).default(''),
+  }), request.body, response);
+  if (!body) return;
+  const user = auth(request);
+  const reviewId = id('rev');
+  const createdAt = now();
+  db.prepare('INSERT INTO reviews (id, user_id, rating, category, comment, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(reviewId, user.id, body.rating, body.category, body.comment, createdAt);
+  response.status(201).json({
+    review: { id: reviewId, rating: body.rating, category: body.category, comment: body.comment, createdAt },
+  });
 });
 
 api.post('/points/transfer', (request, response) => {
@@ -701,7 +780,7 @@ api.get('/conversations', (request, response) => {
   response.json({ conversations: rows.map((row) => {
     const partner = userById(String(row.partner_id)) as UserRow;
     const createdAt = String(row.created_at);
-    return { id: row.id, createdAt, callUnlocks: callUnlockStatus(createdAt), partner: { ...publicUser(partner, user), online: isUserOnline(partner.id) }, lastMessage: row.last_message ?? null, updatedAt: row.last_message_at ?? row.created_at, endedAt: row.ended_at };
+    return { id: row.id, createdAt, callUnlocks: callUnlockStatus(createdAt, isPremium(user), user.id), partner: { ...publicUser(partner, user), online: isUserOnline(partner.id) }, lastMessage: row.last_message ?? null, updatedAt: row.last_message_at ?? row.created_at, endedAt: row.ended_at };
   }) });
 });
 
@@ -716,7 +795,7 @@ api.post('/conversations', (request, response) => {
   const createdAt = existing?.created_at ?? now();
   if (existing?.ended_at) db.prepare('UPDATE conversations SET ended_at = NULL WHERE id = ?').run(existing.id);
   if (!existing) db.prepare('INSERT INTO conversations (id, user_a, user_b, created_at) VALUES (?, ?, ?, ?)').run(conversationId, user.id, partner.id, createdAt);
-  response.status(existing ? 200 : 201).json({ conversationId, createdAt, callUnlocks: callUnlockStatus(createdAt), partner: publicUser(partner, user) });
+  response.status(existing ? 200 : 201).json({ conversationId, createdAt, callUnlocks: callUnlockStatus(createdAt, isPremium(user), user.id), partner: publicUser(partner, user) });
 });
 
 api.get('/conversations/:conversationId/messages', (request, response) => {
@@ -726,7 +805,7 @@ api.get('/conversations/:conversationId/messages', (request, response) => {
   const rows = db.prepare('SELECT * FROM messages WHERE conversation_id=? ORDER BY created_at ASC LIMIT 500').all(request.params.conversationId) as Record<string, unknown>[];
   response.json({
     conversationCreatedAt: conversation.created_at,
-    callUnlocks: callUnlockStatus(conversation.created_at),
+    callUnlocks: callUnlockStatus(conversation.created_at, isPremium(user), user.id),
     messages: rows.map(serializeMessage),
   });
 });

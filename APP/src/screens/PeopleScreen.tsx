@@ -9,13 +9,14 @@ import { palette, shadow } from '../constants/theme';
 import PersonAvatar from '../components/PersonAvatar';
 import UserProfileModal from '../components/UserProfileModal';
 import { flagForCountry } from '../lib/location';
+import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
   people?: Partner[];
   premium?: boolean;
   outgoingRequests?: string[];
   approvedFriendIds?: string[];
-  onOpenChat: (partner: Partner) => void;
+  onOpenChat: (partner: Partner, initialCallMode?: CallMode) => void;
   onAddFriend?: (partner: Partner) => void | Promise<void>;
   onBlock?: (partner: Partner) => void | Promise<void>;
   onUpgradePremium?: () => void;
@@ -73,7 +74,7 @@ export default function PeopleScreen({
     <View style={[styles.screen, { paddingTop: insets.top + 12 }]}>
       <View style={styles.header}>
         {onBack && (
-          <TouchableOpacity onPress={onBack} style={styles.back}>
+          <TouchableOpacity accessibilityLabel="Back" onPress={onBack} style={styles.back}>
             <Ionicons name="arrow-back" size={20} color={palette.ink} />
           </TouchableOpacity>
         )}
@@ -140,7 +141,7 @@ export default function PeopleScreen({
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={[styles.grid, !people.length && styles.emptyGrid]} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={[styles.grid, !people.length && styles.emptyGrid]} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false}>
         {people.length === 0 ? (
           <View style={styles.empty}>
             <View style={styles.emptyIcon}>

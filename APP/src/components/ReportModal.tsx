@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Modal, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, ScrollView, Text, TextInput, TouchableOpacity, View } from './ThemedPrimitives';
+import KeyboardSafeView from './KeyboardSafeView';
 import { palette } from '../constants/theme';
+import { useKeyboard } from '../lib/useKeyboard';
 import * as api from '../lib/api';
 
 export const REPORT_CATEGORIES: { key: string; label: string; desc: string; icon: keyof typeof Ionicons.glyphMap }[] = [
@@ -27,6 +29,7 @@ interface Props {
 
 export default function ReportModal({ visible, reportedId, reportedName, conversationId, onClose, onSubmitted }: Props) {
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboard();
   const [selected, setSelected] = useState<string | null>(null);
   const [details, setDetails] = useState('');
   const [alsoBlock, setAlsoBlock] = useState(true);
@@ -66,10 +69,10 @@ export default function ReportModal({ visible, reportedId, reportedName, convers
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.shade}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
+      <KeyboardSafeView style={styles.shade}>
         <TouchableOpacity style={{ flex: 1 }} onPress={onClose} />
-        <View style={[styles.sheet, { paddingBottom: insets.bottom + 18 }]}>
+        <View style={[styles.sheet, { paddingBottom: keyboard.visible ? 12 : insets.bottom + 18 }]}>
           <View style={styles.handle} />
           <View style={styles.head}>
             <View style={{ flex: 1 }}>
@@ -82,7 +85,7 @@ export default function ReportModal({ visible, reportedId, reportedName, convers
             </TouchableOpacity>
           </View>
 
-          <ScrollView style={styles.list} showsVerticalScrollIndicator={false}>
+          <ScrollView style={styles.list} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             {REPORT_CATEGORIES.map((item) => {
               const active = selected === item.key;
               return (
@@ -137,21 +140,21 @@ export default function ReportModal({ visible, reportedId, reportedName, convers
             <Text style={styles.submitText}>{submitting ? 'Submitting report...' : 'Submit Report'}</Text>
           </TouchableOpacity>
         </View>
-      </View>
+      </KeyboardSafeView>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
   shade: { flex: 1, backgroundColor: 'rgba(18,8,16,0.62)' },
-  sheet: { maxHeight: '88%', backgroundColor: palette.canvas, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 18, paddingTop: 10 },
+  sheet: { maxHeight: '90%', backgroundColor: palette.canvas, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 18, paddingTop: 10 },
   handle: { width: 40, height: 4, borderRadius: 2, backgroundColor: '#D8CFDA', alignSelf: 'center', marginBottom: 14 },
   head: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 12 },
   eyebrow: { color: palette.danger, fontSize: 8.5, fontWeight: '900', letterSpacing: 1.1 },
   title: { color: palette.ink, fontSize: 20, fontWeight: '900', marginTop: 2 },
   sub: { color: palette.inkMuted, fontSize: 10, lineHeight: 14, marginTop: 3 },
   closeBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line, alignItems: 'center', justifyContent: 'center' },
-  list: { maxHeight: 430 },
+  list: { flexShrink: 1 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 11, borderRadius: 16, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line, marginBottom: 8 },
   rowActive: { borderColor: palette.danger, backgroundColor: '#FFE9ED' },
   rowIcon: { width: 34, height: 34, borderRadius: 12, backgroundColor: '#FFE9ED', alignItems: 'center', justifyContent: 'center' },

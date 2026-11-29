@@ -32,7 +32,7 @@ const FAQ_ITEMS: FaqItem[] = [
     category: 'Calls & Safety',
     icon: 'call-outline',
     question: 'How do audio and video calls work?',
-    answer: 'To keep conversations comfortable and respectful, calls do not start immediately. Audio calling unlocks automatically once you have completed 3 minutes of chatting together, and Video calling unlocks after 5 minutes of chatting. You can track the live countdown right in your chat header.',
+    answer: 'For free accounts, audio calling unlocks after 3 minutes of chatting together, and video calling unlocks after 5 minutes of chatting. Active Bloom Premium subscribers can initiate audio and video calls immediately without waiting for any timer. Calls also support Speaker, Bluetooth headsets, and phone audio.',
   },
   {
     id: 'block-report',
@@ -62,13 +62,6 @@ const FAQ_ITEMS: FaqItem[] = [
     question: 'What is the difference between General Mail and Creator Mailbox?',
     answer: 'Every profile has a "Mail Person" button next to Add Friend for general personal messages stored in your General Mailbox. Verified Creators also have a dedicated Creator Mailbox kept strictly separate from general mail so fan and collaboration messages stay organized.',
   },
-  {
-    id: 'screenshots',
-    category: 'Privacy',
-    icon: 'eye-off-outline',
-    question: 'Are screenshots blocked in chats and shared images?',
-    answer: 'Yes. Bloom enables system-level screenshot protection across chats, One View messages, and images in the Dating/Likes section to keep private conversations and photos protected.',
-  },
 ];
 
 export default function FaqScreen({ onBack }: { onBack: () => void }) {
@@ -92,7 +85,7 @@ export default function FaqScreen({ onBack }: { onBack: () => void }) {
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false}>
         <LinearGradient colors={['#2E0B1A', '#6C1936', '#942447']} style={styles.hero}>
           <View style={styles.heroIcon}>
             <Ionicons name="help-buoy" size={26} color="#FFFFFF" />

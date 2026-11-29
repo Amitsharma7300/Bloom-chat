@@ -9,6 +9,7 @@ import { flagForCountry } from '../lib/location';
 import { useScreenProtection } from '../lib/screenProtection';
 import * as api from '../lib/api';
 import type { Partner } from '../types/chat';
+import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
   premium: boolean;
@@ -16,7 +17,7 @@ interface Props {
   outgoingRequests: string[];
   onBack: () => void;
   onAddFriend: (partner: Partner) => void | Promise<void>;
-  onOpenChat: (partner: Partner) => void;
+  onOpenChat: (partner: Partner, initialCallMode?: CallMode) => void;
   onBlock: (partner: Partner) => void | Promise<void>;
   onUpgradePremium: () => void;
   onCoinsSent?: () => void;
@@ -105,8 +106,8 @@ export default function DatingCardsScreen({
       </View>
 
       <View style={styles.privacyBar}>
-        <Ionicons name="eye-off-outline" size={14} color={palette.violet} />
-        <Text style={styles.privacyText}>Fresh daily picks · Refreshes every 24 hours · Screenshots blocked</Text>
+        <Ionicons name="sparkles-outline" size={14} color={palette.violet} />
+        <Text style={styles.privacyText}>Fresh daily picks · Refreshes every 24 hours</Text>
       </View>
 
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>

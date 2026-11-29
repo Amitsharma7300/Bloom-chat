@@ -5,7 +5,7 @@ import { Ionicons, LinearGradient, Text, TouchableOpacity, View } from './Themed
 import { palette } from '../constants/theme';
 import PersonAvatar from './PersonAvatar';
 import { connectRealtime, getIceServers, sendRealtime } from '../lib/api';
-import { setSpeakerphone, startCallAudio, stopCallAudio } from '../lib/callAudio';
+import { AudioRoute, getAudioState, setAudioRoute, startCallAudio, stopCallAudio } from '../lib/callAudio';
 import type { CallMode, CallOverlayProps } from './CallOverlay.types';
 
 // ── Conditionally load react-native-webrtc (unavailable in Expo Go) ──
@@ -56,10 +56,14 @@ export default function CallOverlay({
   const [muted, setMuted] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(true);
   const [facingFront, setFacingFront] = useState(true);
-  const [speakerOn, setSpeakerOn] = useState(false);
+  const [audioRoute, setActiveAudioRoute] = useState<AudioRoute>('earpiece');
+  const [bluetoothAvailable, setBluetoothAvailable] = useState(false);
+  const [bluetoothName, setBluetoothName] = useState<string | null>(null);
   const [swapped, setSwapped] = useState(false);
   const [pipCorner, setPipCorner] = useState<PipCorner>('bottomRight');
   const [elapsed, setElapsed] = useState(0);
+  const speakerOn = audioRoute === 'speaker';
+  const bluetoothOn = audioRoute === 'bluetooth';
 
   const phaseRef = useRef<CallPhase>('idle');
   const modeRef = useRef<CallMode>('Voice');
@@ -136,7 +140,9 @@ export default function CallOverlay({
     setMuted(false);
     setCameraEnabled(true);
     setFacingFront(true);
-    setSpeakerOn(false);
+    setActiveAudioRoute('earpiece');
+    setBluetoothAvailable(false);
+    setBluetoothName(null);
     setSwapped(false);
     setElapsed(0);
     setCallPhase('idle');
@@ -144,10 +150,15 @@ export default function CallOverlay({
   }, [onClose]);
 
   const configureAudioForCall = useCallback((callMode: CallMode) => {
-    // WhatsApp default: Video call -> Speaker ON, Audio call -> Earpiece (Speaker OFF)
+    // WhatsApp default when no Bluetooth connected: Video -> Speaker, Audio -> Earpiece.
+    // If Bluetooth is ALREADY connected, native startCallAudio automatically continues via Bluetooth!
     const defaultSpeaker = callMode === 'Video';
-    setSpeakerOn(defaultSpeaker);
-    void startCallAudio(callMode, defaultSpeaker);
+    setActiveAudioRoute(defaultSpeaker ? 'speaker' : 'earpiece');
+    void startCallAudio(callMode, defaultSpeaker).then((state) => {
+      setActiveAudioRoute(state.route);
+      setBluetoothAvailable(state.bluetoothAvailable);
+      setBluetoothName(state.bluetoothName);
+    });
   }, []);
 
   const createPeer = useCallback(
@@ -376,6 +387,21 @@ export default function CallOverlay({
   }, [cleanup, emit]);
 
   useEffect(() => {
+    if (phase === 'idle') return;
+    const syncAudio = () => {
+      void getAudioState().then((state) => {
+        setBluetoothAvailable(state.bluetoothAvailable);
+        setBluetoothName(state.bluetoothName);
+        if (state.route === 'bluetooth' || (audioRoute === 'bluetooth' && !state.bluetoothAvailable)) {
+          setActiveAudioRoute(state.route);
+        }
+      });
+    };
+    const timer = setInterval(syncAudio, 2500);
+    return () => clearInterval(timer);
+  }, [phase, audioRoute]);
+
+  useEffect(() => {
     if (phase !== 'connected') return;
     const timer = setInterval(() => setElapsed((current) => current + 1), 1000);
     return () => clearInterval(timer);
@@ -400,9 +426,38 @@ export default function CallOverlay({
   };
 
   const toggleSpeaker = () => {
-    const next = !speakerOn;
-    setSpeakerOn(next);
-    void setSpeakerphone(next);
+    const target: AudioRoute = speakerOn ? (bluetoothAvailable ? 'bluetooth' : 'earpiece') : 'speaker';
+    setActiveAudioRoute(target);
+    void setAudioRoute(target).then((state) => {
+      setActiveAudioRoute(state.route);
+      setBluetoothAvailable(state.bluetoothAvailable);
+      setBluetoothName(state.bluetoothName);
+    });
+  };
+
+  const toggleBluetooth = () => {
+    if (bluetoothOn) {
+      setActiveAudioRoute('earpiece');
+      void setAudioRoute('earpiece').then((state) => {
+        setActiveAudioRoute(state.route);
+        setBluetoothAvailable(state.bluetoothAvailable);
+        setBluetoothName(state.bluetoothName);
+      });
+      return;
+    }
+    void setAudioRoute('bluetooth').then((state) => {
+      setBluetoothAvailable(state.bluetoothAvailable);
+      setBluetoothName(state.bluetoothName);
+      if (state.switched && state.route === 'bluetooth') {
+        setActiveAudioRoute('bluetooth');
+      } else {
+        setActiveAudioRoute(state.route);
+        Alert.alert(
+          'No Bluetooth audio device connected',
+          'Connect your Bluetooth earbuds, headset, or speaker in your phone settings to route call audio to Bluetooth.'
+        );
+      }
+    });
   };
 
   const toggleCamera = () => {
@@ -514,8 +569,18 @@ export default function CallOverlay({
             <Text style={styles.status}>{title}</Text>
             {!isVideo && (
               <View style={styles.routeBadge}>
-                <Ionicons name={speakerOn ? 'volume-high' : 'ear-outline'} size={13} color="#73DDBB" />
-                <Text style={styles.routeBadgeText}>{speakerOn ? 'Speakerphone ON' : 'Phone Earpiece'}</Text>
+                <Ionicons
+                  name={bluetoothOn ? 'bluetooth' : speakerOn ? 'volume-high' : 'ear-outline'}
+                  size={13}
+                  color={bluetoothOn ? '#7CCBFF' : '#73DDBB'}
+                />
+                <Text style={styles.routeBadgeText}>
+                  {bluetoothOn
+                    ? `Bluetooth${bluetoothName ? ` · ${bluetoothName}` : ' Connected'}`
+                    : speakerOn
+                      ? 'Speakerphone ON'
+                      : 'Phone Audio'}
+                </Text>
               </View>
             )}
           </LinearGradient>
@@ -546,6 +611,12 @@ export default function CallOverlay({
                 <Text style={styles.headerPartner}>{partner.name}</Text>
                 <Text style={styles.headerDot}>•</Text>
                 <Text style={styles.headerTimer}>{title}</Text>
+                {bluetoothOn && (
+                  <>
+                    <Text style={styles.headerDot}>•</Text>
+                    <Ionicons name="bluetooth" size={12} color="#7CCBFF" />
+                  </>
+                )}
               </View>
             )}
           </View>
@@ -629,44 +700,48 @@ export default function CallOverlay({
                 <View style={[styles.controlCircle, speakerOn && styles.controlActiveWhite]}>
                   <Ionicons
                     name={speakerOn ? 'volume-high' : 'volume-medium-outline'}
-                    size={22}
+                    size={21}
                     color={speakerOn ? '#170A13' : '#FFFFFF'}
                   />
                 </View>
-                <Text style={styles.controlText}>{speakerOn ? 'Speaker' : 'Earpiece'}</Text>
+                <Text style={styles.controlText}>{speakerOn ? 'Speaker' : 'Phone'}</Text>
               </TouchableOpacity>
 
-              {/* Video-only buttons: Camera On/Off + Flip Camera */}
-              {isVideo && (
-                <>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
-                    onPress={toggleCamera}
-                    style={styles.control}
-                  >
-                    <View style={[styles.controlCircle, !cameraEnabled && styles.controlActiveWhite]}>
-                      <Ionicons
-                        name={cameraEnabled ? 'videocam' : 'videocam-off'}
-                        size={22}
-                        color={!cameraEnabled ? '#170A13' : '#FFFFFF'}
-                      />
-                    </View>
-                    <Text style={styles.controlText}>{cameraEnabled ? 'Video' : 'Cam off'}</Text>
-                  </TouchableOpacity>
+              {/* Separate Bluetooth Audio Output Button — Available on BOTH Audio & Video Calls */}
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={bluetoothOn ? 'Switch off Bluetooth audio' : 'Route audio to Bluetooth'}
+                accessibilityState={{ selected: bluetoothOn }}
+                onPress={toggleBluetooth}
+                style={styles.control}
+              >
+                <View style={[styles.controlCircle, bluetoothOn && styles.controlActiveBlue]}>
+                  <Ionicons
+                    name="bluetooth"
+                    size={21}
+                    color={bluetoothOn ? '#FFFFFF' : bluetoothAvailable ? '#8ED6FF' : 'rgba(255,255,255,0.72)'}
+                  />
+                </View>
+                <Text style={styles.controlText} numberOfLines={1}>Bluetooth</Text>
+              </TouchableOpacity>
 
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel="Flip camera"
-                    onPress={flipCamera}
-                    style={styles.control}
-                  >
-                    <View style={styles.controlCircle}>
-                      <Ionicons name="camera-reverse" size={22} color="#FFFFFF" />
-                    </View>
-                    <Text style={styles.controlText}>Flip</Text>
-                  </TouchableOpacity>
-                </>
+              {/* Video-only Camera On/Off (Flip camera stays one-tap in the top-right header) */}
+              {isVideo && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+                  onPress={toggleCamera}
+                  style={styles.control}
+                >
+                  <View style={[styles.controlCircle, !cameraEnabled && styles.controlActiveWhite]}>
+                    <Ionicons
+                      name={cameraEnabled ? 'videocam' : 'videocam-off'}
+                      size={21}
+                      color={!cameraEnabled ? '#170A13' : '#FFFFFF'}
+                    />
+                  </View>
+                  <Text style={styles.controlText}>{cameraEnabled ? 'Video' : 'Cam off'}</Text>
+                </TouchableOpacity>
               )}
 
               {/* Mute Button */}
@@ -680,7 +755,7 @@ export default function CallOverlay({
                 <View style={[styles.controlCircle, muted && styles.controlActiveWhite]}>
                   <Ionicons
                     name={muted ? 'mic-off' : 'mic'}
-                    size={22}
+                    size={21}
                     color={muted ? '#170A13' : '#FFFFFF'}
                   />
                 </View>
@@ -695,7 +770,7 @@ export default function CallOverlay({
                 style={styles.control}
               >
                 <View style={[styles.controlCircle, styles.hangup]}>
-                  <Ionicons name="call" size={23} color="#FFFFFF" style={{ transform: [{ rotate: '135deg' }] }} />
+                  <Ionicons name="call" size={22} color="#FFFFFF" style={{ transform: [{ rotate: '135deg' }] }} />
                 </View>
                 <Text style={styles.controlText}>End</Text>
               </TouchableOpacity>
@@ -771,16 +846,17 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.12)',
   },
-  control: { alignItems: 'center', gap: 6, minWidth: 56 },
+  control: { alignItems: 'center', gap: 6, minWidth: 54 },
   controlCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+    width: 50,
+    height: 50,
+    borderRadius: 25,
     backgroundColor: 'rgba(255,255,255,0.18)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   controlActiveWhite: { backgroundColor: '#FFFFFF' },
+  controlActiveBlue: { backgroundColor: '#1E88E5' },
   controlText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700' },
   hangup: { backgroundColor: '#E53935' },
 

@@ -2,23 +2,38 @@ import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { CHAT_LIFETIME_MS, db, deleteExpiredChats, id, now } from './database.js';
 import { userFromToken } from './auth.js';
-import type { UserRow } from './domain.js';
+import { isPremium, type UserRow } from './domain.js';
 
 export const AUDIO_CALL_UNLOCK_SECONDS = 180; // 3 minutes
 export const VIDEO_CALL_UNLOCK_SECONDS = 300; // 5 minutes
 
-export function callUnlockStatus(conversationCreatedAt: string) {
+export function hasActiveCoinCallUnlock(userId: string | undefined, mode: 'Voice' | 'Video'): boolean {
+  if (!userId) return false;
+  const row = db.prepare(
+    mode === 'Voice'
+      ? "SELECT 1 FROM direct_call_unlocks WHERE user_id = ? AND mode IN ('Voice', 'Video') AND expires_at > ? LIMIT 1"
+      : "SELECT 1 FROM direct_call_unlocks WHERE user_id = ? AND mode = 'Video' AND expires_at > ? LIMIT 1"
+  ).get(userId, now());
+  return Boolean(row);
+}
+
+export function callUnlockStatus(conversationCreatedAt: string, premiumUser = false, userId?: string) {
   const elapsedSeconds = Math.max(0, Math.floor((Date.now() - Date.parse(conversationCreatedAt)) / 1000));
-  const audioRemainingSeconds = Math.max(0, AUDIO_CALL_UNLOCK_SECONDS - elapsedSeconds);
-  const videoRemainingSeconds = Math.max(0, VIDEO_CALL_UNLOCK_SECONDS - elapsedSeconds);
+  const voiceCoinUnlock = hasActiveCoinCallUnlock(userId, 'Voice');
+  const videoCoinUnlock = hasActiveCoinCallUnlock(userId, 'Video');
+  const audioBypass = premiumUser || voiceCoinUnlock;
+  const videoBypass = premiumUser || videoCoinUnlock;
+  const audioRemainingSeconds = audioBypass ? 0 : Math.max(0, AUDIO_CALL_UNLOCK_SECONDS - elapsedSeconds);
+  const videoRemainingSeconds = videoBypass ? 0 : Math.max(0, VIDEO_CALL_UNLOCK_SECONDS - elapsedSeconds);
   return {
     audioAfterSeconds: AUDIO_CALL_UNLOCK_SECONDS,
     videoAfterSeconds: VIDEO_CALL_UNLOCK_SECONDS,
     elapsedSeconds,
     audioRemainingSeconds,
     videoRemainingSeconds,
-    audioUnlocked: audioRemainingSeconds === 0,
-    videoUnlocked: videoRemainingSeconds === 0,
+    audioUnlocked: audioBypass || audioRemainingSeconds === 0,
+    videoUnlocked: videoBypass || videoRemainingSeconds === 0,
+    premiumBypass: premiumUser,
   };
 }
 
@@ -105,10 +120,13 @@ export function attachRealtime(server: Server) {
         const conversation = conversationForUser(event.conversationId, user.id);
         if (!conversation || ![conversation.user_a, conversation.user_b].includes(event.targetUserId)) return;
 
-        // Enforce 3-minute audio call and 5-minute video call unlock on call.invite
+        // Enforce 3-minute audio call and 5-minute video call unlock on call.invite for free users.
+        // Active Premium subscribers can initiate audio and video calls immediately without waiting.
         const enforceCallWait = process.env.NODE_ENV !== 'test' || process.env.ENFORCE_CALL_WAIT === 'true';
         if (event.type === 'call.invite' && enforceCallWait) {
-          const unlocks = callUnlockStatus(conversation.created_at);
+          const freshCaller = (db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as UserRow | undefined) ?? user;
+          const callerIsPremium = isPremium(freshCaller);
+          const unlocks = callUnlockStatus(conversation.created_at, callerIsPremium, user.id);
           const mode = event.payload?.mode === 'Video' ? 'Video' : 'Voice';
           if (mode === 'Video' && !unlocks.videoUnlocked) {
             socket.send(JSON.stringify({
@@ -116,7 +134,8 @@ export function attachRealtime(server: Server) {
               conversationId: event.conversationId,
               mode: 'Video',
               remainingSeconds: unlocks.videoRemainingSeconds,
-              error: `Video calls unlock after 5 minutes of chatting (${unlocks.videoRemainingSeconds}s left).`,
+              premiumRequiredForImmediate: true,
+              error: `Video calls unlock after 5 minutes of chatting (${unlocks.videoRemainingSeconds}s left), or upgrade to Premium to call immediately.`,
               at: now(),
             }));
             return;
@@ -127,7 +146,8 @@ export function attachRealtime(server: Server) {
               conversationId: event.conversationId,
               mode: 'Voice',
               remainingSeconds: unlocks.audioRemainingSeconds,
-              error: `Audio calls unlock after 3 minutes of chatting (${unlocks.audioRemainingSeconds}s left).`,
+              premiumRequiredForImmediate: true,
+              error: `Audio calls unlock after 3 minutes of chatting (${unlocks.audioRemainingSeconds}s left), or upgrade to Premium to call immediately.`,
               at: now(),
             }));
             return;

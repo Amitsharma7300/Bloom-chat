@@ -92,7 +92,7 @@ export default function WalletScreen({ friends, people, onBack, onOpenCreator, o
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false}>
         {/* Hero Balance & Monetary Value Card */}
         <LinearGradient colors={['#290B17', '#6C1936', '#962247']} style={styles.hero}>
           <View style={styles.heroTop}>

@@ -7,9 +7,10 @@ import { ConversationSummary, Partner } from '../types/chat';
 import { palette } from '../constants/theme';
 import PersonAvatar from '../components/PersonAvatar';
 import UserProfileModal from '../components/UserProfileModal';
+import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
-  onOpenChat: (partner: Partner) => void;
+  onOpenChat: (partner: Partner, initialCallMode?: CallMode) => void;
   onBack?: () => void;
   onOpenBlocked?: () => void;
   onAddFriend?: (partner: Partner) => void | Promise<void>;
@@ -70,7 +71,7 @@ export default function FriendsScreen({
     <View style={[styles.screen, { paddingTop: insets.top + 14 }]}>
       <View style={styles.header}>
         {onBack && (
-          <TouchableOpacity accessibilityLabel="Back to home" onPress={onBack} style={styles.back}>
+          <TouchableOpacity accessibilityLabel="Back" onPress={onBack} style={styles.back}>
             <Ionicons name="arrow-back" size={20} color={palette.ink} />
           </TouchableOpacity>
         )}
@@ -113,6 +114,8 @@ export default function FriendsScreen({
           styles.list,
           ((view === 'Chats' && !chatItems.length) || (view === 'Friends' && !shown.length) || (view === 'Requests' && !shownRequests.length)) && styles.emptyList,
         ]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
         {view === 'Chats' && chatItems.map((item) => (

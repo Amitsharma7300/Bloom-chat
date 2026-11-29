@@ -147,6 +147,22 @@ try {
   const proHistory = await req('/api/v1/matches/history', 'GET', undefined, authA);
   ensure(proHistory.status === 200 && proHistory.payload.history.length >= 1 && proHistory.payload.history[0].partner.id === userB.user.id, 'Premium Match History missing partner');
 
+  // 4b. Active Premium subscriber can start Audio & Video calls immediately at t = 0s (no 3m/5m wait!)
+  await req('/api/v1/matches', 'POST', { preference: 'Random' }, authB);
+  const proMatch = (await req('/api/v1/matches', 'POST', { preference: 'Random', mode: 'Text' }, authA)).payload;
+  ensure(proMatch.callUnlocks.audioUnlocked === true && proMatch.callUnlocks.videoUnlocked === true, 'Premium callUnlocks should unlock immediately');
+  const proAudioRelayed = nextWsEvent(wsB, (e) => e.type === 'call.invite' && e.payload?.callId === 'pro-voice-0s');
+  wsA.send(JSON.stringify({ type: 'call.invite', conversationId: proMatch.conversationId, targetUserId: userB.user.id, payload: { callId: 'pro-voice-0s', mode: 'Voice' } }));
+  ensure((await proAudioRelayed).payload.mode === 'Voice', 'Premium user was blocked from immediate Audio call');
+  const proVideoRelayed = nextWsEvent(wsB, (e) => e.type === 'call.invite' && e.payload?.callId === 'pro-video-0s');
+  wsA.send(JSON.stringify({ type: 'call.invite', conversationId: proMatch.conversationId, targetUserId: userB.user.id, payload: { callId: 'pro-video-0s', mode: 'Video' } }));
+  ensure((await proVideoRelayed).payload.mode === 'Video', 'Premium user was blocked from immediate Video call');
+  // Free user B in the same fresh conversation is still restricted until 3m/5m
+  const freeBLocked = nextWsEvent(wsB, (e) => e.type === 'call.locked' && e.mode === 'Voice');
+  wsB.send(JSON.stringify({ type: 'call.invite', conversationId: proMatch.conversationId, targetUserId: userA.user.id, payload: { callId: 'free-b-0s', mode: 'Voice' } }));
+  ensure((await freeBLocked).remainingSeconds > 0, 'Free user should still face 3m audio call restriction');
+  await req(`/api/v1/matches/${proMatch.conversationId}/end`, 'POST', undefined, authA);
+
   const proProfileB = (await req(`/api/v1/users/${userB.user.id}/profile`, 'GET', undefined, authA)).payload.profile;
   ensure(proProfileB.locationPrecision === 'exact' && proProfileB.exactArea === 'Koramangala', 'Premium viewer should see exact area with consent');
 
@@ -179,6 +195,14 @@ try {
   const deckAfter = (await req('/api/v1/dating/cards', 'GET', undefined, authA)).payload;
   ensure(!deckAfter.cards.some((c) => c.id === userB.user.id), 'Swiped card remained in today deck');
 
+  // 6b. Liked List & Reviews endpoints
+  const likesA = (await req('/api/v1/likes', 'GET', undefined, authA)).payload;
+  ensure(likesA.sent.some((p) => p.id === userB.user.id) && likesA.mutual.some((p) => p.id === userB.user.id), 'Liked list did not include mutual liked user');
+  const reviewPost = await req('/api/v1/reviews', 'POST', { rating: 5, category: 'Calls & Audio', comment: 'Crystal clear Bluetooth call audio!' }, authA);
+  ensure(reviewPost.status === 201 && reviewPost.payload.review.rating === 5, 'Review submission failed');
+  const myReviews = (await req('/api/v1/reviews/me', 'GET', undefined, authA)).payload;
+  ensure(myReviews.reviews.length >= 1 && myReviews.reviews[0].comment.includes('Bluetooth'), 'Reviews list did not persist submitted review');
+
   // 7. Coins, Vouchers & Real-Money Transactions
   const purchase = await req('/api/v1/coins/orders/sandbox-purchase', 'POST', { coins: 100, paymentMethod: 'upi' }, authA);
   ensure(purchase.status === 201 && purchase.payload.wallet.totalCoins === 100 && purchase.payload.wallet.monetaryValueRupees === 100, 'Sandbox coin purchase failed');
@@ -199,6 +223,10 @@ try {
   ensure(cancelVoucher.payload.wallet.totalCoins === 50, 'Second voucher creation wrong');
   const cancelled = await req(`/api/v1/coins/vouchers/${cancelVoucher.payload.voucher.code}/cancel`, 'POST', undefined, authA);
   ensure(cancelled.status === 200 && cancelled.payload.wallet.totalCoins === 65, 'Voucher cancel refund wrong');
+
+  // 7b. Free user B unlocks Direct Voice Call using 10 Coins (from 35 -> 25 Coins)
+  const coinVoiceUnlock = await req('/api/v1/coins/unlock-direct-call', 'POST', { mode: 'Voice' }, authB);
+  ensure(coinVoiceUnlock.status === 201 && coinVoiceUnlock.payload.unlocked && coinVoiceUnlock.payload.coinsSpent === 10 && coinVoiceUnlock.payload.wallet.totalCoins === 25, 'Direct Voice Coin unlock failed');
 
   // 8. Report User with all 8 categories + alsoBlock
   const cats = (await req('/api/v1/reports/categories', 'GET', undefined, authA)).payload.categories;

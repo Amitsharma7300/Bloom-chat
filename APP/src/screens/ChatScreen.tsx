@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Image, Modal, Platform, StyleSheet } from 'react-native';
+import { Alert, AppState, Image, Modal, StyleSheet } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
-import { KeyboardAvoidingView, ScrollView, Text, TextInput, TouchableOpacity, View } from '../components/ThemedPrimitives';
+import { ScrollView, Text, TextInput, TouchableOpacity, View } from '../components/ThemedPrimitives';
 import { Ionicons } from '../components/ThemedPrimitives';
 import { LinearGradient } from '../components/ThemedPrimitives';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,6 +14,7 @@ import CallOverlay from '../components/CallOverlay';
 import UserProfileModal from '../components/UserProfileModal';
 import ReportModal from '../components/ReportModal';
 import { useScreenProtection } from '../lib/screenProtection';
+import { useKeyboard } from '../lib/useKeyboard';
 import { flagForCountry } from '../lib/location';
 import type { CallMode, CallRequest, IncomingCall } from '../components/CallOverlay.types';
 
@@ -39,6 +40,8 @@ interface Props {
   mode: ChatMode;
   topic: string;
   initialCallMode?: CallMode;
+  directCallUnlocked?: CallMode | null;
+  onInitialCallHandled?: () => void;
   incomingCall?: IncomingCall | null;
   onIncomingCallHandled?: () => void;
   premium?: boolean;
@@ -51,6 +54,7 @@ interface Props {
   onBlock?: () => void | Promise<void>;
   onUserUpdate?: (user: SessionUser) => void;
   onCoinsSent?: () => void;
+  onBack?: () => void;
   onEnd: () => void;
   onNext: () => void;
 }
@@ -73,6 +77,8 @@ export default function ChatScreen({
   mode,
   topic,
   initialCallMode,
+  directCallUnlocked = null,
+  onInitialCallHandled,
   incomingCall,
   onIncomingCallHandled,
   premium = false,
@@ -85,14 +91,21 @@ export default function ChatScreen({
   onBlock,
   onUserUpdate: _onUserUpdate,
   onCoinsSent,
+  onBack,
   onEnd,
   onNext,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboard();
   // Dedicated screenshot protection for chats, One View messages, and shared images
   useScreenProtection(`chat-${conversationId}`, true);
 
   const scrollRef = useRef<import('react-native').ScrollView>(null);
+  useEffect(() => {
+    if (!keyboard.visible) return;
+    const t = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+    return () => clearTimeout(t);
+  }, [keyboard.visible]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
@@ -125,10 +138,24 @@ export default function ChatScreen({
   }, []);
 
   const elapsedSeconds = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
-  const audioRemaining = Math.max(0, AUDIO_CALL_UNLOCK_SECONDS - elapsedSeconds);
-  const videoRemaining = Math.max(0, VIDEO_CALL_UNLOCK_SECONDS - elapsedSeconds);
-  const audioUnlocked = audioRemaining === 0;
-  const videoUnlocked = videoRemaining === 0;
+  const audioPaid = directCallUnlocked === 'Voice' || directCallUnlocked === 'Video';
+  const videoPaid = directCallUnlocked === 'Video';
+  const audioRemaining = premium || audioPaid ? 0 : Math.max(0, AUDIO_CALL_UNLOCK_SECONDS - elapsedSeconds);
+  const videoRemaining = premium || videoPaid ? 0 : Math.max(0, VIDEO_CALL_UNLOCK_SECONDS - elapsedSeconds);
+  const audioUnlocked = premium || audioPaid || audioRemaining === 0;
+  const videoUnlocked = premium || videoPaid || videoRemaining === 0;
+
+  // Trigger immediate call when launched from profile Audio/Video Call action
+  useEffect(() => {
+    if (!initialCallMode) return;
+    if (initialCallMode === 'Voice' && audioUnlocked) {
+      setCallRequest({ id: Date.now(), mode: 'Voice' });
+      onInitialCallHandled?.();
+    } else if (initialCallMode === 'Video' && videoUnlocked) {
+      setCallRequest({ id: Date.now(), mode: 'Video' });
+      onInitialCallHandled?.();
+    }
+  }, [audioUnlocked, initialCallMode, onInitialCallHandled, videoUnlocked]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
@@ -177,7 +204,14 @@ export default function ChatScreen({
         setCallRequest(null);
         Alert.alert(
           event.mode === 'Video' ? 'Video Call Locked' : 'Audio Call Locked',
-          event.error || (event.mode === 'Video' ? 'Video calls unlock after 5 minutes of chatting.' : 'Audio calls unlock after 3 minutes of chatting.')
+          event.error ||
+            (event.mode === 'Video'
+              ? 'Video calls unlock after 5 minutes of chatting, or upgrade to Premium to call immediately.'
+              : 'Audio calls unlock after 3 minutes of chatting, or upgrade to Premium to call immediately.'),
+          [
+            { text: 'Keep Chatting', style: 'cancel' },
+            { text: 'Get Premium', onPress: () => onPremium?.() },
+          ]
         );
       }
       if (event.type === 'typing.start' && event.conversationId === conversationId && event.fromUserId === partner.id) {
@@ -309,14 +343,22 @@ export default function ChatScreen({
     if (callMode === 'Voice' && !audioUnlocked) {
       Alert.alert(
         'Audio Call Unlocks After 3 Minutes',
-        `Audio calling becomes available once you have chatted for at least 3 minutes. Time remaining: ${formatTimer(audioRemaining)}.`
+        `Free accounts unlock Audio Call after 3 minutes of chatting (${formatTimer(audioRemaining)} left). Upgrade to Bloom Premium to call immediately without waiting!`,
+        [
+          { text: 'Keep Chatting', style: 'cancel' },
+          { text: 'Get Premium', onPress: () => onPremium?.() },
+        ]
       );
       return;
     }
     if (callMode === 'Video' && !videoUnlocked) {
       Alert.alert(
         'Video Call Unlocks After 5 Minutes',
-        `Video calling becomes available once you have chatted for approximately 5 minutes. Time remaining: ${formatTimer(videoRemaining)}.`
+        `Free accounts unlock Video Call after 5 minutes of chatting (${formatTimer(videoRemaining)} left). Upgrade to Bloom Premium to call immediately without waiting!`,
+        [
+          { text: 'Keep Chatting', style: 'cancel' },
+          { text: 'Get Premium', onPress: () => onPremium?.() },
+        ]
       );
       return;
     }
@@ -335,18 +377,28 @@ export default function ChatScreen({
 
   const header = (
     <View style={[styles.header, { paddingTop: insets.top + 7 }]}>
-      <TouchableOpacity onPress={() => setProfileOpen(true)} style={styles.person}>
-        <PersonAvatar avatar={partner.avatar} gender={partner.gender} style={styles.avatar} />
-        <View style={{ maxWidth: 165 }}>
-          <View style={styles.nameRow}>
-            <Text style={styles.name} numberOfLines={1}>{partner.name}, {partner.age}</Text>
-            {partner.verified && <Ionicons name="checkmark-circle" size={14} color="#73DDBB" />}
+      <View style={styles.headerLeft}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={onBack ?? onEnd}
+          style={styles.backButton}
+        >
+          <Ionicons name="arrow-back" size={18} color="#FFFFFF" />
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => setProfileOpen(true)} style={styles.person}>
+          <PersonAvatar avatar={partner.avatar} gender={partner.gender} style={styles.avatar} />
+          <View style={styles.personMeta}>
+            <View style={styles.nameRow}>
+              <Text style={styles.name} numberOfLines={1}>{partner.name}, {partner.age}</Text>
+              {partner.verified && <Ionicons name="checkmark-circle" size={14} color="#73DDBB" />}
+            </View>
+            <Text style={styles.status} numberOfLines={1}>
+              {`${partner.online ? 'Online · ' : ''}${partnerFlag} ${partner.originCountry || partner.country}`}
+            </Text>
           </View>
-          <Text style={styles.status} numberOfLines={1}>
-            {`${partner.online ? 'Online · ' : ''}${partnerFlag} ${partner.originCountry || partner.country}`}
-          </Text>
-        </View>
-      </TouchableOpacity>
+        </TouchableOpacity>
+      </View>
       <View style={styles.headerActions}>
         <TouchableOpacity
           accessibilityRole="button"
@@ -412,7 +464,7 @@ export default function ChatScreen({
   );
 
   return (
-    <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <View style={styles.screen}>
       <LinearGradient colors={['#2A0B17', '#64152F']} style={styles.top}>
         {header}
       </LinearGradient>
@@ -424,22 +476,18 @@ export default function ChatScreen({
             <Text style={styles.matchText}>
               Connected for <Text style={{ fontWeight: '900' }}>{topic}</Text>
             </Text>
-            <View style={styles.noShotPill}>
-              <Ionicons name="eye-off-outline" size={10} color={palette.mint} />
-              <Text style={styles.noShotText}>No screenshots</Text>
-            </View>
           </View>
 
-          {/* Call Unlock Progress Banner */}
-          {(!audioUnlocked || !videoUnlocked) && (
-            <View style={styles.callTimerBar}>
+          {/* Call Unlock Progress Banner (Free accounts only; hidden for active Premium) */}
+          {!premium && (!audioUnlocked || !videoUnlocked) && (
+            <TouchableOpacity activeOpacity={0.85} onPress={onPremium} style={styles.callTimerBar}>
               <Ionicons name="time-outline" size={14} color={palette.violet} />
               <Text style={styles.callTimerText}>
                 {!audioUnlocked
-                  ? `Audio call unlocks in ${formatTimer(audioRemaining)} · Video in ${formatTimer(videoRemaining)}`
-                  : `Audio call unlocked! Video call unlocks in ${formatTimer(videoRemaining)}`}
+                  ? `Audio in ${formatTimer(audioRemaining)} · Video in ${formatTimer(videoRemaining)} · Instant with PRO`
+                  : `Audio unlocked! Video in ${formatTimer(videoRemaining)} · Instant with PRO`}
               </Text>
-            </View>
+            </TouchableOpacity>
           )}
 
           {actionStrip}
@@ -448,6 +496,8 @@ export default function ChatScreen({
             ref={scrollRef}
             style={styles.messages}
             contentContainerStyle={styles.messagesContent}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
             onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
             showsVerticalScrollIndicator={false}
           >
@@ -510,11 +560,11 @@ export default function ChatScreen({
               <Text style={styles.nextText}>Next person</Text>
             </TouchableOpacity>
             <Text style={styles.privateText}>
-              <Ionicons name="shield-checkmark" size={10} /> Screenshots blocked
+              <Ionicons name="shield-checkmark" size={10} /> Private &amp; encrypted
             </Text>
           </View>
 
-          <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 9) }]}>
+          <View style={[styles.composer, { paddingBottom: keyboard.visible ? 8 : Math.max(insets.bottom, 9) }]}>
             <TouchableOpacity onPress={() => setSheet('media')} style={styles.add}>
               <Ionicons name="add" size={24} color={palette.coral} />
             </TouchableOpacity>
@@ -585,7 +635,7 @@ export default function ChatScreen({
             )}
             <View style={styles.callTopPill}>
               <View style={styles.secureDot} />
-              <Text style={styles.callTopText}>Private • Screenshots blocked</Text>
+              <Text style={styles.callTopText}>Private call</Text>
             </View>
           </View>
           {actionStrip}
@@ -649,7 +699,7 @@ export default function ChatScreen({
             )}
             {sheet === 'media' && (
               <>
-                <SheetHead title="Share in chat" subtitle={oneView ? 'One View is ON for this photo' : 'Screenshots are blocked automatically'} onClose={closeSheet} />
+                <SheetHead title="Share in chat" subtitle={oneView ? 'One View is ON for this photo' : 'Shared privately in this chat'} onClose={closeSheet} />
                 <View style={styles.mediaRow}>
                   {[
                     ['camera', 'Camera'],
@@ -702,8 +752,14 @@ export default function ChatScreen({
         conversationId={conversationId}
         isFriend={isFriend}
         friendPending={friend || friendPending}
+        audioUnlocked={audioUnlocked}
+        videoUnlocked={videoUnlocked}
         onClose={() => setProfileOpen(false)}
         onAddFriend={addFriend}
+        onStartCall={(callMode) => {
+          setProfileOpen(false);
+          requestCall(callMode);
+        }}
         onBlock={onBlock}
         onUpgradePremium={onPremium}
         onCoinsSent={onCoinsSent}
@@ -730,7 +786,7 @@ export default function ChatScreen({
         incoming={incomingCall ?? null}
         onClose={closeCall}
       />
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -774,21 +830,22 @@ const styles = StyleSheet.create({
   oneViewCloseText: { color: '#FFFFFF', fontWeight: '800' },
   screen: { flex: 1, backgroundColor: palette.canvas },
   top: { backgroundColor: palette.night },
-  header: { minHeight: 74, paddingHorizontal: 12, paddingBottom: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  person: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-  avatar: { width: 42, height: 42, borderRadius: 15, borderWidth: 2, borderColor: '#FFFFFF' },
+  header: { minHeight: 74, paddingHorizontal: 10, paddingBottom: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  headerLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  backButton: { width: 33, height: 33, borderRadius: 17, backgroundColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center' },
+  person: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  personMeta: { flex: 1, minWidth: 0 },
+  avatar: { width: 38, height: 38, borderRadius: 14, borderWidth: 2, borderColor: '#FFFFFF' },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  name: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '900' },
+  name: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '900', flexShrink: 1 },
   status: { color: 'rgba(255,255,255,0.68)', fontSize: 9.5, marginTop: 2 },
   headerActions: { flexDirection: 'row', gap: 5 },
-  headerButton: { width: 35, height: 35, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center' },
+  headerButton: { width: 33, height: 33, borderRadius: 17, backgroundColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center' },
   headerButtonLocked: { backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
   lockBadge: { position: 'absolute', right: -1, bottom: -1, width: 14, height: 14, borderRadius: 7, backgroundColor: '#6D2943', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#2A0B17' },
-  endMini: { width: 35, height: 35, borderRadius: 18, backgroundColor: palette.danger, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '135deg' }] },
-  matchBanner: { minHeight: 35, backgroundColor: palette.coralSoft, borderBottomWidth: 1, borderBottomColor: '#FFD1DA', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingHorizontal: 12 },
+  endMini: { width: 33, height: 33, borderRadius: 17, backgroundColor: palette.danger, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '135deg' }] },
+  matchBanner: { minHeight: 35, backgroundColor: palette.coralSoft, borderBottomWidth: 1, borderBottomColor: '#FFD1DA', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 12 },
   matchText: { color: '#8D5963', fontSize: 10 },
-  noShotPill: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: palette.mintSoft, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
-  noShotText: { color: '#285F4E', fontSize: 8.5, fontWeight: '900' },
   callTimerBar: { minHeight: 30, backgroundColor: palette.violetSoft, borderBottomWidth: 1, borderBottomColor: palette.line, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 12 },
   callTimerText: { color: palette.violet, fontSize: 9.5, fontWeight: '900' },
   actionStrip: { minHeight: 54, flexDirection: 'row', backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: palette.line },

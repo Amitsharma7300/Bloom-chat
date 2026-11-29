@@ -50,9 +50,9 @@ export default function CreatorScreen({ unreadCreatorMail = 0, onBack, onOpenCre
   const rate = overview?.config.rupeesPerCoin ?? 1;
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={[styles.content, { paddingTop: insets.top + 14, paddingBottom: insets.bottom + 30 }]}>
+    <ScrollView style={styles.screen} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={[styles.content, { paddingTop: insets.top + 14, paddingBottom: insets.bottom + 36 }]}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={onBack} style={styles.back}>
+        <TouchableOpacity accessibilityLabel="Back" onPress={onBack} style={styles.back}>
           <Ionicons name="arrow-back" size={21} color={palette.ink} />
         </TouchableOpacity>
         <View style={{ flex: 1 }}>

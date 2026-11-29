@@ -79,7 +79,7 @@ const interests = ['Music', 'Gaming', 'Cricket', 'Movies', 'Travel', 'Fitness', 
 export function ProfileSetupScreen({ onComplete }: { onComplete: () => void }) {
   const insets = useSafeAreaInsets(); const [picked, setPicked] = useState(['Music', 'Travel', 'Movies']); const [name, setName] = useState('Sky');
   const toggle = (item: string) => setPicked((current) => current.includes(item) ? current.filter((x) => x !== item) : current.length < 5 ? [...current, item] : current);
-  return <ScrollView contentContainerStyle={[styles.setup, { paddingTop: insets.top + 14, paddingBottom: insets.bottom + 22 }]}>
+  return <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={[styles.setup, { paddingTop: insets.top + 14, paddingBottom: insets.bottom + 22 }]}>
     <View style={styles.setupHead}><BloomLogo compact /><Text style={styles.stepText}>STEP 3 OF 3</Text></View><View style={styles.progress}><View style={styles.progressFill} /></View>
     <Text style={styles.setupTitle}>Make it feel like you</Text><Text style={styles.setupBody}>You can stay private. A nickname and avatar are all you need.</Text>
     <View style={styles.avatarMaker}><PersonAvatar gender="Other" style={styles.setupAvatar} /><TouchableOpacity style={styles.cameraButton}><Ionicons name="color-palette" size={18} color="#FFFFFF" /></TouchableOpacity><TouchableOpacity style={styles.avatarLink}><Ionicons name="color-palette-outline" size={16} color={palette.violet} /><Text style={styles.avatarLinkText}>Generated avatar</Text></TouchableOpacity></View>

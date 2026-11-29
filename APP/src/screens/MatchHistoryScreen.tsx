@@ -8,6 +8,7 @@ import { palette, shadow } from '../constants/theme';
 import { flagForCountry } from '../lib/location';
 import * as api from '../lib/api';
 import type { MatchHistoryItem, Partner } from '../types/chat';
+import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
   premium: boolean;
@@ -16,7 +17,7 @@ interface Props {
   onBack: () => void;
   onUpgradePremium: () => void;
   onAddFriend: (partner: Partner) => void | Promise<void>;
-  onOpenChat: (partner: Partner) => void;
+  onOpenChat: (partner: Partner, initialCallMode?: CallMode) => void;
   onBlock: (partner: Partner) => void | Promise<void>;
   onCoinsSent?: () => void;
 }

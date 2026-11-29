@@ -266,6 +266,9 @@ export async function cancelCoinVoucher(code: string) {
 export async function purchaseCoinsSandbox(coins: number, paymentMethod: 'upi' | 'card' | 'play_store' | 'apple_pay' = 'upi') {
   return request<{ orderId: string; coins: number; amountRupees: number; status: string; wallet: CoinWalletStats }>('/coins/orders/sandbox-purchase', { method: 'POST', body: JSON.stringify({ coins, paymentMethod }) });
 }
+export async function unlockDirectCall(mode: 'Voice' | 'Video') {
+  return request<{ unlocked: boolean; mode: 'Voice' | 'Video'; coinsSpent: number; via: 'premium' | 'coins'; expiresAt?: string; wallet: CoinWalletStats }>('/coins/unlock-direct-call', { method: 'POST', body: JSON.stringify({ mode }) });
+}
 
 export async function openConversation(partnerId: string) {
   return request<{ conversationId: string; createdAt: string; callUnlocks: CallUnlocks; partner: Partner }>('/conversations', { method: 'POST', body: JSON.stringify({ partnerId }) });
@@ -292,7 +295,20 @@ export async function getImage(conversationId: string, messageId: string) {
 }
 
 export async function addFriend(partnerId: string) { return request<{ friend: Partner; status: 'pending' | 'friends' }>(`/friends/${partnerId}`, { method: 'POST' }); }
+export async function getLikes() {
+  return request<{ sent: import('../types/chat').LikedPerson[]; received: import('../types/chat').LikedPerson[]; mutual: import('../types/chat').LikedPerson[] }>('/likes');
+}
 export async function likeUser(partnerId: string, kind: 'like' | 'super') { return request<{ liked: boolean; mutual: boolean }>(`/likes/${partnerId}`, { method: 'POST', body: JSON.stringify({ kind }) }); }
+export async function unlikeUser(partnerId: string) { return request<null>(`/likes/${partnerId}`, { method: 'DELETE' }); }
+export async function getMyReviews() {
+  return request<{ reviews: import('../types/chat').ReviewItem[] }>('/reviews/me');
+}
+export async function submitReview(rating: number, category: string, comment: string) {
+  return request<{ review: import('../types/chat').ReviewItem }>('/reviews', {
+    method: 'POST',
+    body: JSON.stringify({ rating, category, comment }),
+  });
+}
 export async function transferPoints(recipientId: string, amount: number) { return (await request<{ user: SessionUser }>('/points/transfer', { method: 'POST', body: JSON.stringify({ recipientId, amount }) })).user; }
 export async function reportUser(reportedId: string, conversationId: string | undefined, reason: string, options?: { category?: string; details?: string; alsoBlock?: boolean }) {
   return request<{ reported: true; reportId: string; blocked: boolean }>('/reports', {

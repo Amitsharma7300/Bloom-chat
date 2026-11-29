@@ -67,7 +67,18 @@ export default function LaunchFlow({
 
   return (
     <>
-      <Modal visible={step !== null} transparent animationType="fade">
+      <Modal
+        visible={step !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (legalSection) {
+            setLegalSection(null);
+          } else if (step === 'plans') {
+            onSkipPlans();
+          }
+        }}
+      >
         <View style={styles.backdrop}>
           <View style={[styles.card, { marginTop: insets.top + 18, marginBottom: insets.bottom + 18 }]}>
             {step === 'terms' && (
@@ -210,6 +221,7 @@ export default function LaunchFlow({
                 <Text style={styles.body}>Premium is a preview. Purchases stay disabled until verified store billing is connected.</Text>
                 <View style={styles.benefits}>
                   {[
+                    ['call', 'Instant audio & video calls (no 3m/5m wait)'],
                     ['time', 'Full Match History archive'],
                     ['location', 'Exact profile locations (with consent)'],
                     ['options', 'Male & female match filters'],

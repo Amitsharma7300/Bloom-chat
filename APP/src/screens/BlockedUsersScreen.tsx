@@ -87,6 +87,8 @@ export default function BlockedUsersScreen({ onBack, onUnblocked }: Props) {
 
       <ScrollView
         contentContainerStyle={[styles.list, !filtered.length && styles.emptyContainer]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
         {loading ? (

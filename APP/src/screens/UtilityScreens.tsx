@@ -14,12 +14,14 @@ export function EndChatScreen({
   partner,
   conversationId,
   onNext,
+  onBack,
   onHome,
   onBlock,
 }: {
   partner: Partner;
   conversationId?: string;
   onNext: () => void;
+  onBack?: () => void;
   onHome: () => void;
   onBlock?: (partner: Partner) => void | Promise<void>;
 }) {
@@ -55,7 +57,7 @@ export function EndChatScreen({
 
   return (
     <View style={[styles.endScreen, { paddingTop: insets.top + 20, paddingBottom: insets.bottom + 18 }]}>
-      <TouchableOpacity onPress={onHome} style={styles.close}>
+      <TouchableOpacity accessibilityLabel="Back" onPress={onBack ?? onHome} style={styles.close}>
         <Ionicons name="close" size={22} color={palette.ink} />
       </TouchableOpacity>
       <View style={styles.endTop}>
@@ -184,7 +186,7 @@ export function NotificationsScreen({ onBack, onAllRead }: { onBack: () => void;
   return (
     <View style={[styles.notifications, { paddingTop: insets.top + 9 }]}>
       <View style={styles.notificationHeader}>
-        <TouchableOpacity onPress={onBack} style={styles.notificationBack}>
+        <TouchableOpacity accessibilityLabel="Back" onPress={onBack} style={styles.notificationBack}>
           <Ionicons name="arrow-back" size={21} color={palette.ink} />
         </TouchableOpacity>
         <Text style={styles.notificationTitle}>Notifications</Text>

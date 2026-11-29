@@ -7,10 +7,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { palette, shadow } from '../constants/theme';
 import LegalSheet, { LegalSection } from '../components/LegalSheet';
 import { loadGenderDoNotAsk, saveGenderDoNotAsk } from '../lib/registration';
+import { saveScreenProtectionEnabled, useScreenProtectionState } from '../lib/screenProtection';
 
 interface Props {
   onBack: () => void;
   onRestart: () => void;
+  onOpenProfile: () => void;
+  onOpenLiked: () => void;
   onOpenBlocked: () => void;
   onOpenFaq: () => void;
   theme: 'light' | 'dark';
@@ -23,6 +26,8 @@ interface Props {
 export default function SettingsScreen({
   onBack,
   onRestart,
+  onOpenProfile,
+  onOpenLiked,
   onOpenBlocked,
   onOpenFaq,
   theme,
@@ -34,6 +39,9 @@ export default function SettingsScreen({
   const insets = useSafeAreaInsets();
   const [legalSection, setLegalSection] = useState<LegalSection | null>(null);
   const [skipGenderPrompt, setSkipGenderPrompt] = useState(false);
+  const [systemOpen, setSystemOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const screenProtectionOn = useScreenProtectionState();
 
   useEffect(() => {
     void loadGenderDoNotAsk().then(setSkipGenderPrompt).catch(() => {});
@@ -43,6 +51,10 @@ export default function SettingsScreen({
     const next = !skipGenderPrompt;
     setSkipGenderPrompt(next);
     await saveGenderDoNotAsk(next);
+  };
+
+  const toggleScreenProtection = async () => {
+    await saveScreenProtectionEnabled(!screenProtectionOn);
   };
 
   return (
@@ -65,26 +77,16 @@ export default function SettingsScreen({
           </View>
           <Text style={styles.heroTitle}>Your space, your pace.</Text>
           <Text style={styles.heroBody}>
-            Screenshot protection is active across chats and shared images. Manage blocked users, location privacy, and FAQs anytime.
+            Manage your Bloom ID & profile, liked list, blocked users, location privacy, and FAQs anytime.
           </Text>
         </LinearGradient>
 
-        <Text style={styles.sectionTitle}>Safety & Help</Text>
+        <Text style={styles.sectionTitle}>Account, Safety & Help</Text>
         <View style={styles.card}>
-          <ActionRow icon="ban-outline" title="Blocked Users" subtitle="View blocked accounts and unblock anytime" onPress={onOpenBlocked} />
-          <ActionRow icon="help-circle-outline" title="FAQs & Help Center" subtitle="Answers on calls, coins, mailboxes & Premium" onPress={onOpenFaq} />
-          <View style={styles.preferenceRow}>
-            <View style={styles.rowIcon}>
-              <Ionicons name="eye-off-outline" size={20} color={palette.mint} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>Screenshot Protection</Text>
-              <Text style={styles.rowSubtitle}>Active in chats & Dating/Like images</Text>
-            </View>
-            <View style={styles.activeBadge}>
-              <Text style={styles.activeBadgeText}>ON</Text>
-            </View>
-          </View>
+          <ActionRow icon="finger-print-outline" title="Bloom ID & Profile" subtitle="Edit profile, origin flag & private Bloom ID" onPress={onOpenProfile} />
+          <ActionRow icon="heart-outline" title="Like / Liked List" subtitle="View profiles you liked and mutual likes" onPress={onOpenLiked} />
+          <ActionRow icon="ban-outline" title="Block List" subtitle="View blocked accounts and unblock anytime" onPress={onOpenBlocked} />
+          <ActionRow icon="help-circle-outline" title="FAQs" subtitle="Answers on calls, coins, mailboxes & Premium" onPress={onOpenFaq} />
           <TouchableOpacity
             onPress={() => { void onToggleLocationConsent(!locationConsent).catch((err) => Alert.alert('Could not update', String(err))); }}
             style={styles.preferenceRow}
@@ -181,6 +183,54 @@ export default function SettingsScreen({
         </TouchableOpacity>
         <Text style={styles.resetHint}>Resetting creates a new profile on this device. Previously sent messages may remain visible to other members until the chat expires after 72 hours.</Text>
         <Text style={styles.version}>Bloom 1.1</Text>
+
+        {/* Deeply nested Advanced System control (hidden by default) */}
+        <TouchableOpacity
+          activeOpacity={0.7}
+          onPress={() => {
+            setSystemOpen((prev) => {
+              if (prev) setDiagnosticsOpen(false);
+              return !prev;
+            });
+          }}
+          style={styles.deepTrigger}
+        >
+          <Text style={styles.deepTriggerText}>System &amp; build details</Text>
+          <Ionicons name={systemOpen ? 'chevron-up' : 'chevron-down'} size={14} color={palette.inkMuted} />
+        </TouchableOpacity>
+
+        {systemOpen && (
+          <View style={styles.deepBox}>
+            <Text style={styles.deepMeta}>Build 1.1.0 · Private session runtime</Text>
+            <TouchableOpacity
+              activeOpacity={0.7}
+              onPress={() => setDiagnosticsOpen((prev) => !prev)}
+              style={styles.deepSubTrigger}
+            >
+              <Text style={styles.deepSubTriggerText}>Advanced display controls</Text>
+              <Ionicons name={diagnosticsOpen ? 'chevron-up' : 'chevron-down'} size={14} color={palette.inkMuted} />
+            </TouchableOpacity>
+
+            {diagnosticsOpen && (
+              <TouchableOpacity
+                accessibilityRole="switch"
+                accessibilityState={{ checked: screenProtectionOn }}
+                onPress={() => { void toggleScreenProtection(); }}
+                style={styles.deepToggleRow}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.deepToggleTitle}>Screenshot Protection</Text>
+                  <Text style={styles.deepToggleSub}>Control capture guard for this device</Text>
+                </View>
+                <View style={[styles.togglePill, screenProtectionOn && styles.togglePillOn]}>
+                  <Text style={[styles.toggleText, screenProtectionOn && { color: '#FFFFFF' }]}>
+                    {screenProtectionOn ? 'ON' : 'OFF'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
       </ScrollView>
       <LegalSheet section={legalSection} onClose={() => setLegalSection(null)} />
     </View>
@@ -240,4 +290,13 @@ const styles = StyleSheet.create({
   choiceText: { color: palette.inkSoft, fontSize: 10, fontWeight: '800' },
   selectedChoiceText: { color: '#FFFFFF' },
   sizeButton: { width: 34, height: 34, borderRadius: 17, backgroundColor: palette.coralSoft, alignItems: 'center', justifyContent: 'center' },
+  deepTrigger: { marginTop: 18, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, opacity: 0.72 },
+  deepTriggerText: { color: palette.inkMuted, fontSize: 9.5, fontWeight: '700' },
+  deepBox: { marginTop: 4, borderRadius: 16, backgroundColor: palette.surfaceAlt, borderWidth: 1, borderColor: palette.line, padding: 12, gap: 8 },
+  deepMeta: { color: palette.inkMuted, fontSize: 9, textAlign: 'center' },
+  deepSubTrigger: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8, paddingHorizontal: 6, borderTopWidth: 1, borderTopColor: palette.line },
+  deepSubTriggerText: { color: palette.inkSoft, fontSize: 10, fontWeight: '700' },
+  deepToggleRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 10, paddingHorizontal: 6, borderTopWidth: 1, borderTopColor: palette.line },
+  deepToggleTitle: { color: palette.ink, fontSize: 11, fontWeight: '800' },
+  deepToggleSub: { color: palette.inkMuted, fontSize: 9, marginTop: 2 },
 });

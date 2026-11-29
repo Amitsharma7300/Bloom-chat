@@ -4,9 +4,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, LinearGradient, ScrollView, Text, TextInput, TouchableOpacity, View } from '../components/ThemedPrimitives';
 import PersonAvatar from '../components/PersonAvatar';
 import UserProfileModal from '../components/UserProfileModal';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 import { palette, shadow } from '../constants/theme';
+import { useKeyboard } from '../lib/useKeyboard';
 import * as api from '../lib/api';
 import type { MailItem, MailboxType, Partner } from '../types/chat';
+import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
   initialMailbox?: MailboxType;
@@ -16,7 +19,7 @@ interface Props {
   onBack: () => void;
   onOpenCreator?: () => void;
   onAddFriend: (partner: Partner) => void | Promise<void>;
-  onOpenChat: (partner: Partner) => void;
+  onOpenChat: (partner: Partner, initialCallMode?: CallMode) => void;
   onBlock: (partner: Partner) => void | Promise<void>;
   onUpgradePremium: () => void;
   onCoinsSent?: () => void;
@@ -36,6 +39,7 @@ export default function MailboxScreen({
   onCoinsSent,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboard();
   const [mailbox, setMailbox] = useState<MailboxType>(initialMailbox);
   const [folder, setFolder] = useState<'inbox' | 'sent'>('inbox');
   const [mails, setMails] = useState<MailItem[]>([]);
@@ -251,13 +255,13 @@ export default function MailboxScreen({
       </ScrollView>
 
       {/* Mail Reader & Reply Modal */}
-      <Modal visible={activeMail !== null} transparent animationType="slide" onRequestClose={() => setActiveMail(null)}>
+      <Modal visible={activeMail !== null} transparent statusBarTranslucent animationType="slide" onRequestClose={() => setActiveMail(null)}>
         {activeMail && (() => {
           const peer = folder === 'inbox' ? activeMail.sender : activeMail.recipient;
           return (
-            <View style={styles.modalShade}>
+            <KeyboardSafeView style={styles.modalShade}>
               <TouchableOpacity style={{ flex: 1 }} onPress={() => setActiveMail(null)} />
-              <View style={[styles.readerSheet, { paddingBottom: insets.bottom + 18 }]}>
+              <View style={[styles.readerSheet, { paddingBottom: keyboard.visible ? 12 : insets.bottom + 18 }]}>
                 <View style={styles.handle} />
                 <View style={styles.readerHead}>
                   <TouchableOpacity
@@ -280,7 +284,7 @@ export default function MailboxScreen({
                   </TouchableOpacity>
                 </View>
 
-                <ScrollView style={styles.readerBodyWrap} showsVerticalScrollIndicator={false}>
+                <ScrollView style={styles.readerBodyWrap} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
                   {activeMail.subject ? <Text style={styles.readerSubject}>{activeMail.subject}</Text> : null}
                   <Text style={styles.readerBody}>{activeMail.body}</Text>
                 </ScrollView>
@@ -303,7 +307,7 @@ export default function MailboxScreen({
                   </TouchableOpacity>
                 </View>
               </View>
-            </View>
+            </KeyboardSafeView>
           );
         })()}
       </Modal>
@@ -367,7 +371,7 @@ const styles = StyleSheet.create({
   mailSubject: { color: palette.ink, fontSize: 11.5, fontWeight: '900', marginTop: 4 },
   mailPreview: { color: palette.inkSoft, fontSize: 10.5, lineHeight: 15, marginTop: 3 },
   modalShade: { flex: 1, backgroundColor: 'rgba(18,8,16,0.58)' },
-  readerSheet: { maxHeight: '84%', backgroundColor: palette.canvas, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 18, paddingTop: 10 },
+  readerSheet: { maxHeight: '90%', backgroundColor: palette.canvas, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 18, paddingTop: 10 },
   handle: { width: 40, height: 4, borderRadius: 2, backgroundColor: '#D8CFDA', alignSelf: 'center', marginBottom: 14 },
   readerHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: palette.line },
   readerPeer: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -376,7 +380,7 @@ const styles = StyleSheet.create({
   readerMeta: { color: palette.inkMuted, fontSize: 9, marginTop: 2 },
   delBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#FFE9ED', alignItems: 'center', justifyContent: 'center' },
   closeBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line, alignItems: 'center', justifyContent: 'center' },
-  readerBodyWrap: { maxHeight: 260, paddingVertical: 14 },
+  readerBodyWrap: { flexShrink: 1, maxHeight: 260, paddingVertical: 14 },
   readerSubject: { color: palette.ink, fontSize: 16, fontWeight: '900', marginBottom: 8 },
   readerBody: { color: palette.inkSoft, fontSize: 13, lineHeight: 20 },
   replyBox: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingTop: 10, borderTopWidth: 1, borderTopColor: palette.line },

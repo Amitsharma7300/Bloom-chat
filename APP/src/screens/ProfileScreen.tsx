@@ -6,7 +6,9 @@ import { LinearGradient } from '../components/ThemedPrimitives';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { palette, shadow } from '../constants/theme';
 import PersonAvatar from '../components/PersonAvatar';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 import { COUNTRY_OPTIONS, detectCurrentLocation, flagForCountry } from '../lib/location';
+import { useKeyboard } from '../lib/useKeyboard';
 import * as api from '../lib/api';
 import type { SessionUser } from '../types/chat';
 
@@ -44,6 +46,7 @@ export default function ProfileScreen({
   onOpenFaq,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboard();
   const [editOpen, setEditOpen] = useState(false);
   const [name, setName] = useState(user.name);
   const [about, setAbout] = useState(user.about);
@@ -273,10 +276,10 @@ export default function ProfileScreen({
       </ScrollView>
 
       {/* Edit Profile & Origin Modal */}
-      <Modal visible={editOpen} transparent animationType="slide" onRequestClose={() => setEditOpen(false)}>
-        <View style={styles.modalShade}>
+      <Modal visible={editOpen} transparent statusBarTranslucent animationType="slide" onRequestClose={() => setEditOpen(false)}>
+        <KeyboardSafeView style={styles.modalShade}>
           <TouchableOpacity style={{ flex: 1 }} onPress={() => setEditOpen(false)} />
-          <View style={[styles.editSheet, { paddingBottom: insets.bottom + 18 }]}>
+          <View style={[styles.editSheet, { paddingBottom: keyboard.visible ? 12 : insets.bottom + 18 }]}>
             <View style={styles.handle} />
             <View style={styles.editHead}>
               <Text style={styles.editTitle}>Edit Profile & Origin</Text>
@@ -284,7 +287,7 @@ export default function ProfileScreen({
                 <Ionicons name="close" size={19} color={palette.ink} />
               </TouchableOpacity>
             </View>
-            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 460 }}>
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} style={{ flexShrink: 1 }}>
               <Text style={styles.fieldLabel}>DISPLAY NAME</Text>
               <TextInput value={name} onChangeText={setName} maxLength={24} style={styles.fieldInput} />
 
@@ -351,7 +354,7 @@ export default function ProfileScreen({
               <Text style={styles.saveBtnText}>{saving ? 'Saving…' : 'Save Changes'}</Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </KeyboardSafeView>
       </Modal>
     </>
   );

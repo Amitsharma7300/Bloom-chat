@@ -35,7 +35,7 @@ export default function MatchPreferenceModal({ visible, premium, points, onClose
   };
   const close = () => { setGate(null); onClose(); };
 
-  return <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
+  return <Modal visible={visible} transparent animationType="slide" onRequestClose={() => { if (gate) setGate(null); else close(); }}>
     <View style={styles.backdrop}><TouchableOpacity style={{ flex: 1 }} onPress={close} />
       <View style={[styles.sheet, { paddingBottom: insets.bottom + 18 }]}><View style={styles.handle} />
         {!gate ? <>

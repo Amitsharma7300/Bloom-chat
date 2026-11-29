@@ -4,11 +4,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, LinearGradient, ScrollView, Text, TextInput, TouchableOpacity, View } from './ThemedPrimitives';
 import PersonAvatar from './PersonAvatar';
 import ReportModal from './ReportModal';
+import KeyboardSafeView from './KeyboardSafeView';
 import { palette } from '../constants/theme';
 import { flagForCountry } from '../lib/location';
 import { useScreenProtection } from '../lib/screenProtection';
+import { useKeyboard } from '../lib/useKeyboard';
 import * as api from '../lib/api';
 import type { MailboxType, Partner, UserProfileDetail } from '../types/chat';
+import type { CallMode } from './CallOverlay.types';
 
 interface Props {
   partner: Partner | null;
@@ -17,9 +20,12 @@ interface Props {
   conversationId?: string;
   isFriend?: boolean;
   friendPending?: boolean;
+  audioUnlocked?: boolean;
+  videoUnlocked?: boolean;
   onClose: () => void;
   onAddFriend?: (partner: Partner) => void | Promise<void>;
-  onOpenChat?: (partner: Partner) => void;
+  onOpenChat?: (partner: Partner, initialCallMode?: CallMode) => void;
+  onStartCall?: (mode: CallMode) => void;
   onBlock?: (partner: Partner) => void | Promise<void>;
   onUpgradePremium?: () => void;
   onCoinsSent?: (amount: number) => void;
@@ -34,14 +40,18 @@ export default function UserProfileModal({
   conversationId,
   isFriend = false,
   friendPending = false,
+  audioUnlocked = false,
+  videoUnlocked = false,
   onClose,
   onAddFriend,
   onOpenChat,
+  onStartCall,
   onBlock,
   onUpgradePremium,
   onCoinsSent,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboard();
   useScreenProtection('profile-modal', visible);
 
   const [detail, setDetail] = useState<UserProfileDetail | null>(null);
@@ -172,14 +182,23 @@ export default function UserProfileModal({
 
   return (
     <>
-      <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-        <View style={styles.shade}>
+      <Modal
+        visible={visible}
+        transparent
+        statusBarTranslucent
+        animationType="slide"
+        onRequestClose={() => {
+          if (subView !== 'profile') setSubView('profile');
+          else onClose();
+        }}
+      >
+        <KeyboardSafeView style={styles.shade}>
           <TouchableOpacity style={{ flex: 1 }} onPress={onClose} />
-          <View style={[styles.sheet, { paddingBottom: insets.bottom + 18 }]}>
+          <View style={[styles.sheet, { paddingBottom: keyboard.visible ? 12 : insets.bottom + 18 }]}>
             <View style={styles.handle} />
 
             {subView === 'profile' && (
-              <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+              <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
                 <View style={styles.hero}>
                   <PersonAvatar avatar={person.avatar} gender={person.gender} style={styles.heroImg} />
                   <LinearGradient colors={['transparent', 'rgba(34,8,18,0.92)']} style={StyleSheet.absoluteFill} />
@@ -266,6 +285,143 @@ export default function UserProfileModal({
                   </View>
                 )}
 
+                {/* Start Interaction: Text Chat, Audio Call, Video Call */}
+                <Text style={styles.interactLabel}>START INTERACTION</Text>
+                <View style={styles.interactRow}>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Start text chat with ${person.name}`}
+                    onPress={() => {
+                      if (conversationId) {
+                        onClose();
+                        return;
+                      }
+                      if (effectiveIsFriend && onOpenChat) {
+                        onClose();
+                        onOpenChat(person);
+                        return;
+                      }
+                      Alert.alert(
+                        `Chat with ${person.name}`,
+                        effectivePending
+                          ? 'Your friend request is pending. Once accepted, you can start a private text chat anytime.'
+                          : 'Send a friend request first to unlock private text chat with this member.',
+                        effectivePending
+                          ? [{ text: 'OK' }]
+                          : [
+                              { text: 'Cancel', style: 'cancel' },
+                              { text: 'Add Friend', onPress: () => { void handleAddFriend(); } },
+                            ]
+                      );
+                    }}
+                    style={[styles.interactBtn, styles.interactTextBtn]}
+                  >
+                    <Ionicons name="chatbubble-ellipses" size={18} color={palette.coral} />
+                    <Text style={styles.interactTitle}>Text Chat</Text>
+                    <Text style={styles.interactSub}>Instant</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Start audio call with ${person.name}`}
+                    onPress={() => {
+                      const canCallNow = premium || audioUnlocked;
+                      if (conversationId && onStartCall) {
+                        onStartCall('Voice');
+                        return;
+                      }
+                      if (effectiveIsFriend && onOpenChat) {
+                        onClose();
+                        onOpenChat(person, 'Voice');
+                        return;
+                      }
+                      if (!canCallNow) {
+                        Alert.alert(
+                          'Audio Call — 3 Min Chat or Premium',
+                          'Free accounts unlock Audio Call after 3 minutes of chatting. Upgrade to Bloom Premium to start Audio Calls immediately without waiting.',
+                          [
+                            { text: 'Not now', style: 'cancel' },
+                            { text: 'Get Premium', onPress: () => { onClose(); onUpgradePremium?.(); } },
+                          ]
+                        );
+                        return;
+                      }
+                      Alert.alert(
+                        `Audio Call ${person.name}`,
+                        effectivePending
+                          ? 'Friend request pending. As a Premium member, your Audio Call will be ready immediately once they accept.'
+                          : 'Add as a friend to place an instant Premium Audio Call.',
+                        effectivePending
+                          ? [{ text: 'OK' }]
+                          : [
+                              { text: 'Cancel', style: 'cancel' },
+                              { text: 'Add Friend', onPress: () => { void handleAddFriend(); } },
+                            ]
+                      );
+                    }}
+                    style={[styles.interactBtn, (premium || audioUnlocked) && styles.interactUnlockedBtn]}
+                  >
+                    <View style={styles.interactIconRow}>
+                      <Ionicons name="call" size={18} color={premium || audioUnlocked ? palette.mint : palette.gold} />
+                      {!premium && !audioUnlocked && <Ionicons name="lock-closed" size={11} color={palette.gold} />}
+                    </View>
+                    <Text style={styles.interactTitle}>Audio Call</Text>
+                    <Text style={[styles.interactSub, (premium || audioUnlocked) && { color: '#285F4E' }]}>
+                      {premium ? 'Instant · PRO' : audioUnlocked ? 'Unlocked' : '3m / PRO'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Start video call with ${person.name}`}
+                    onPress={() => {
+                      const canCallNow = premium || videoUnlocked;
+                      if (conversationId && onStartCall) {
+                        onStartCall('Video');
+                        return;
+                      }
+                      if (effectiveIsFriend && onOpenChat) {
+                        onClose();
+                        onOpenChat(person, 'Video');
+                        return;
+                      }
+                      if (!canCallNow) {
+                        Alert.alert(
+                          'Video Call — 5 Min Chat or Premium',
+                          'Free accounts unlock Video Call after 5 minutes of chatting. Upgrade to Bloom Premium to start Video Calls immediately without waiting.',
+                          [
+                            { text: 'Not now', style: 'cancel' },
+                            { text: 'Get Premium', onPress: () => { onClose(); onUpgradePremium?.(); } },
+                          ]
+                        );
+                        return;
+                      }
+                      Alert.alert(
+                        `Video Call ${person.name}`,
+                        effectivePending
+                          ? 'Friend request pending. As a Premium member, your Video Call will be ready immediately once they accept.'
+                          : 'Add as a friend to place an instant Premium Video Call.',
+                        effectivePending
+                          ? [{ text: 'OK' }]
+                          : [
+                              { text: 'Cancel', style: 'cancel' },
+                              { text: 'Add Friend', onPress: () => { void handleAddFriend(); } },
+                            ]
+                      );
+                    }}
+                    style={[styles.interactBtn, (premium || videoUnlocked) && styles.interactUnlockedBtn]}
+                  >
+                    <View style={styles.interactIconRow}>
+                      <Ionicons name="videocam" size={18} color={premium || videoUnlocked ? palette.mint : palette.gold} />
+                      {!premium && !videoUnlocked && <Ionicons name="lock-closed" size={11} color={palette.gold} />}
+                    </View>
+                    <Text style={styles.interactTitle}>Video Call</Text>
+                    <Text style={[styles.interactSub, (premium || videoUnlocked) && { color: '#285F4E' }]}>
+                      {premium ? 'Instant · PRO' : videoUnlocked ? 'Unlocked' : '5m / PRO'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
                 {/* Primary Actions: Add Friend + Mail a Person right next to it! */}
                 <View style={styles.primaryActions}>
                   <TouchableOpacity
@@ -331,7 +487,7 @@ export default function UserProfileModal({
             )}
 
             {subView === 'mail' && (
-              <View style={styles.subContent}>
+              <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.subContent}>
                 <View style={styles.subHead}>
                   <TouchableOpacity onPress={() => setSubView('profile')} style={styles.backBtn}>
                     <Ionicons name="arrow-back" size={19} color={palette.ink} />
@@ -383,11 +539,11 @@ export default function UserProfileModal({
                   <Ionicons name="send" size={17} color="#FFFFFF" />
                   <Text style={styles.sendFullText}>{busy ? 'Sending...' : mailType === 'creator' ? 'Send to Creator Mailbox' : 'Send Mail'}</Text>
                 </TouchableOpacity>
-              </View>
+              </ScrollView>
             )}
 
             {subView === 'coins' && (
-              <View style={styles.subContent}>
+              <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.subContent}>
                 <View style={styles.subHead}>
                   <TouchableOpacity onPress={() => setSubView('profile')} style={styles.backBtn}>
                     <Ionicons name="arrow-back" size={19} color={palette.ink} />
@@ -439,10 +595,10 @@ export default function UserProfileModal({
                   <Ionicons name="cash-outline" size={18} color="#FFFFFF" />
                   <Text style={styles.sendFullText}>{busy ? 'Transferring...' : `Send ${Number(coinAmount) || 0} Coins (₹${Number(coinAmount) || 0})`}</Text>
                 </TouchableOpacity>
-              </View>
+              </ScrollView>
             )}
           </View>
-        </View>
+        </KeyboardSafeView>
       </Modal>
 
       <ReportModal
@@ -510,7 +666,16 @@ const styles = StyleSheet.create({
   coinStatPill: { flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: palette.goldSoft, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 14, marginTop: 11 },
   coinStatText: { color: '#8F6A21', fontSize: 10, fontWeight: '800', flex: 1 },
 
-  primaryActions: { flexDirection: 'row', gap: 9, marginTop: 14 },
+  interactLabel: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '900', letterSpacing: 1, marginTop: 14, marginBottom: 7 },
+  interactRow: { flexDirection: 'row', gap: 8 },
+  interactBtn: { flex: 1, minHeight: 74, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line, alignItems: 'center', justifyContent: 'center', paddingVertical: 10, paddingHorizontal: 6, gap: 3 },
+  interactTextBtn: { backgroundColor: palette.coralSoft, borderColor: '#FFC4D0' },
+  interactUnlockedBtn: { backgroundColor: palette.mintSoft, borderColor: '#B5E4D3' },
+  interactIconRow: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  interactTitle: { color: palette.ink, fontSize: 10.5, fontWeight: '900', marginTop: 2 },
+  interactSub: { color: palette.inkMuted, fontSize: 8, fontWeight: '800' },
+
+  primaryActions: { flexDirection: 'row', gap: 9, marginTop: 11 },
   primaryBtn: { flex: 1, height: 48, borderRadius: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
   friendBtn: { backgroundColor: palette.coralSoft, borderWidth: 1, borderColor: '#FFB3C0' },
   friendBtnPending: { backgroundColor: palette.mintSoft, borderWidth: 1, borderColor: '#A9DFC9' },

@@ -5,8 +5,11 @@ import { z } from 'zod';
 import { db, id, now } from './database.js';
 import { authorizeAdmin } from './advertising.js';
 import type { AuthenticatedRequest } from './auth.js';
-import { createNotification, publicUser, type UserRow } from './domain.js';
+import { createNotification, isPremium, publicUser, type UserRow } from './domain.js';
 import { createMessage, publishToUser } from './realtime.js';
+
+export const DIRECT_VOICE_CALL_COINS = 10;
+export const DIRECT_VIDEO_CALL_COINS = 20;
 
 type Application = { id: string; user_id: string; status: string; consent_at: string; selfie_encrypted: Buffer | null; otp_photo_encrypted: Buffer | null; selfie_result: string | null; otp_result: string | null; otp_hash: string | null; otp_encrypted: Buffer | null; otp_expires_at: string | null; otp_attempts: number; submitted_at: string | null; reviewed_at: string | null; reviewer_note: string | null; created_at: string; updated_at: string };
 type Wallet = { user_id: string; purchased_coins: number; earned_coins: number };
@@ -422,6 +425,74 @@ coinsApi.post('/vouchers/:code/cancel', (request, response) => {
     return response.status(409).json({ error: error instanceof Error ? error.message : 'Could not cancel voucher' });
   }
   response.json({ cancelled: true, wallet: walletStats(user.id) });
+});
+
+// Direct Voice / Video call unlock using Coins (or free for active Premium subscribers)
+coinsApi.post('/unlock-direct-call', (request, response) => {
+  const body = z.object({ mode: z.enum(['Voice', 'Video']) }).safeParse(request.body);
+  if (!body.success) return response.status(400).json({ error: 'Choose Voice or Video call mode' });
+  const user = auth(request);
+  const mode = body.data.mode;
+  const requiredCoins = mode === 'Video' ? DIRECT_VIDEO_CALL_COINS : DIRECT_VOICE_CALL_COINS;
+
+  if (isPremium(user)) {
+    return response.json({
+      unlocked: true,
+      mode,
+      coinsSpent: 0,
+      via: 'premium',
+      wallet: walletStats(user.id),
+    });
+  }
+
+  const config = settings();
+  const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
+  const unlockId = id('dcu');
+  try {
+    db.transaction(() => {
+      const source = wallet(user.id);
+      const available = source.purchased_coins + source.earned_coins;
+      if (available < requiredCoins) {
+        throw Object.assign(
+          new Error(`Direct ${mode} Call requires ${requiredCoins} Coins (you have ${available}) or Bloom Premium.`),
+          { statusCode: 402, available }
+        );
+      }
+      const spentEarned = Math.min(source.earned_coins, requiredCoins);
+      const spentPurchased = requiredCoins - spentEarned;
+      db.prepare('UPDATE coin_wallets SET purchased_coins=purchased_coins-?,earned_coins=earned_coins-? WHERE user_id=?')
+        .run(spentPurchased, spentEarned, user.id);
+      db.prepare('INSERT INTO direct_call_unlocks (id,user_id,mode,coins_spent,expires_at,created_at) VALUES (?,?,?,?,?,?)')
+        .run(unlockId, user.id, mode, requiredCoins, expiresAt, now());
+      record(
+        user.id,
+        'call_unlock',
+        -spentPurchased,
+        -spentEarned,
+        null,
+        unlockId,
+        `Direct ${mode} Call unlock (${requiredCoins} Coins)`,
+        requiredCoins * config.rupees_per_coin * 100
+      );
+    })();
+  } catch (error) {
+    const status = typeof error === 'object' && error && 'statusCode' in error ? Number((error as { statusCode: number }).statusCode) : 409;
+    return response.status(status).json({
+      error: error instanceof Error ? error.message : 'Could not unlock direct call',
+      code: status === 402 ? 'INSUFFICIENT_COINS' : 'CALL_UNLOCK_FAILED',
+      requiredCoins,
+    });
+  }
+
+  response.status(201).json({
+    unlocked: true,
+    unlockId,
+    mode,
+    coinsSpent: requiredCoins,
+    via: 'coins',
+    expiresAt,
+    wallet: walletStats(user.id),
+  });
 });
 
 // Dev/sandbox checkout for testing real-money coin purchases outside production

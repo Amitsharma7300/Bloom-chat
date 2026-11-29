@@ -8,6 +8,7 @@ import { palette, shadow } from '../constants/theme';
 import { COUNTRY_OPTIONS, detectCurrentLocation, flagForCountry } from '../lib/location';
 import * as api from '../lib/api';
 import type { Partner, SessionUser } from '../types/chat';
+import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
   user: SessionUser;
@@ -17,7 +18,7 @@ interface Props {
   onBack: () => void;
   onUserUpdate: (user: SessionUser) => void;
   onAddFriend: (partner: Partner) => void | Promise<void>;
-  onOpenChat: (partner: Partner) => void;
+  onOpenChat: (partner: Partner, initialCallMode?: CallMode) => void;
   onBlock: (partner: Partner) => void | Promise<void>;
   onUpgradePremium: () => void;
   onCoinsSent?: () => void;

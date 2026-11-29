@@ -7,21 +7,23 @@ import BloomLogo from './BloomLogo';
 import { palette, shadow } from '../constants/theme';
 
 export type MenuDestination =
-  | 'creator'
-  | 'wallet'
-  | 'profile'
+  | 'dating'
+  | 'suggestions'
   | 'mailbox'
+  | 'nearby'
+  | 'wallet'
+  | 'liked'
+  | 'history'
+  | 'review'
+  | 'creator'
   | 'creator_mailbox'
+  | 'settings'
   | 'friends'
   | 'chats'
   | 'search'
-  | 'suggestions'
-  | 'nearby'
-  | 'dating'
-  | 'history'
+  | 'profile'
   | 'blocked'
-  | 'faqs'
-  | 'settings';
+  | 'faqs';
 
 interface MenuItem {
   key: MenuDestination;
@@ -32,37 +34,31 @@ interface MenuItem {
   creatorBadge?: boolean;
 }
 
+// Updated Sidebar Menu — exact requested sequence
 const items: MenuItem[] = [
-  { key: 'creator', title: 'Become a Creator & Earn', detail: 'Verify profile, earn & withdraw Coins', icon: 'sparkles-outline' },
-  { key: 'wallet', title: 'Coins, Vouchers & Trade', detail: 'Buy, send, redeem & view ₹ ledger', icon: 'wallet-outline' },
-  { key: 'profile', title: 'My Bloom ID & Profile', detail: 'Location, origin flag & account details', icon: 'finger-print-outline' },
-  { key: 'mailbox', title: 'Mailbox', detail: 'General personal messages', icon: 'mail-outline' },
-  { key: 'creator_mailbox', title: 'Creator Mailbox', detail: 'Separate inbox for creator messages', icon: 'mail-unread-outline', creatorBadge: true },
-  { key: 'friends', title: 'Friends List', detail: 'People you added', icon: 'people-outline' },
-  { key: 'chats', title: 'Chats & Messages', detail: 'Continue conversations', icon: 'chatbubbles-outline' },
-  { key: 'search', title: 'Search & Explore', detail: 'Find people and interests', icon: 'search-outline' },
-  { key: 'suggestions', title: 'Add New Friend', detail: 'Discover new connections', icon: 'person-add-outline' },
-  { key: 'nearby', title: 'Find People Nearby', detail: 'Discover people around your location', icon: 'location-outline' },
   { key: 'dating', title: 'Dating Cards', detail: 'Daily refreshed profile suggestions', icon: 'heart-outline' },
-  { key: 'history', title: 'Match History', detail: 'View all previous matches', icon: 'time-outline', pro: true },
-  { key: 'blocked', title: 'Blocked Users', detail: 'Manage & unblock blocked accounts', icon: 'ban-outline' },
-  { key: 'faqs', title: 'FAQs & Help', detail: 'Common questions and answers', icon: 'help-circle-outline' },
-  { key: 'settings', title: 'Settings', detail: 'Privacy, theme, location & controls', icon: 'settings-outline' },
+  { key: 'suggestions', title: 'Find a Friend', detail: 'Discover and add new connections', icon: 'person-add-outline' },
+  { key: 'mailbox', title: 'Mail Box', detail: 'General personal messages', icon: 'mail-outline' },
+  { key: 'nearby', title: 'Nearby Friends', detail: 'Discover people around your location', icon: 'location-outline' },
+  { key: 'wallet', title: 'Coins & Vouchers', detail: 'Buy, send, redeem & view ₹ ledger', icon: 'wallet-outline' },
+  { key: 'liked', title: 'Liked', detail: 'Profiles you liked and mutual likes', icon: 'heart-circle-outline' },
+  { key: 'history', title: 'Matching History', detail: 'View all previous matches', icon: 'time-outline', pro: true },
+  { key: 'review', title: 'Review', detail: 'Rate Bloom and share feedback', icon: 'star-outline' },
+  { key: 'creator', title: 'Become a Creator & Earn', detail: 'Verify profile, earn & withdraw Coins', icon: 'sparkles-outline' },
+  { key: 'creator_mailbox', title: 'Creator Mailbox', detail: 'Separate inbox for creator messages', icon: 'mail-unread-outline', creatorBadge: true },
+  { key: 'settings', title: 'Settings', detail: 'Profile, blocked list, FAQs & preferences', icon: 'settings-outline' },
 ];
 
 export default function MenuDrawer({
   visible,
-  premium,
-  points,
-  coins = 0,
   unreadGeneralMail = 0,
   unreadCreatorMail = 0,
   onClose,
   onNavigate,
 }: {
   visible: boolean;
-  premium: boolean;
-  points: number;
+  premium?: boolean;
+  points?: number;
   coins?: number;
   unreadGeneralMail?: number;
   unreadCreatorMail?: number;
@@ -80,25 +76,6 @@ export default function MenuDrawer({
               <Ionicons name="close" size={21} color={palette.ink} />
             </TouchableOpacity>
           </View>
-
-          <TouchableOpacity
-            onPress={() => { onClose(); onNavigate('wallet'); }}
-            activeOpacity={0.85}
-            style={styles.account}
-          >
-            <View style={styles.accountIcon}>
-              <Ionicons name={premium ? 'diamond' : 'wallet'} size={21} color={premium ? palette.gold : palette.coral} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.accountTitle}>{premium ? 'Bloom Premium' : 'Bloom Free'}</Text>
-              <Text style={styles.accountSub}>{coins} Coins (₹{coins}) · {points} pts</Text>
-            </View>
-            {premium && (
-              <View style={styles.pro}>
-                <Text style={styles.proText}>PRO</Text>
-              </View>
-            )}
-          </TouchableOpacity>
 
           <ScrollView style={styles.scroll} contentContainerStyle={styles.items} showsVerticalScrollIndicator={false}>
             {items.map((item) => {
@@ -148,7 +125,7 @@ export default function MenuDrawer({
 
           <View style={styles.safe}>
             <Ionicons name="shield-checkmark" size={18} color={palette.mint} />
-            <Text style={styles.safeText}>Screenshot protection & safety tools are active.</Text>
+            <Text style={styles.safeText}>Private community & safety tools are active.</Text>
           </View>
         </View>
         <TouchableOpacity style={{ flex: 1 }} onPress={onClose} />

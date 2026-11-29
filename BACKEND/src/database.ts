@@ -154,6 +154,16 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS dating_swipes_date_idx ON dating_swipes(user_id, swipe_date);
 
+  CREATE TABLE IF NOT EXISTS reviews (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
+    category TEXT NOT NULL DEFAULT 'App Experience',
+    comment TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS reviews_user_idx ON reviews(user_id, created_at DESC);
+
   CREATE TABLE IF NOT EXISTS coin_vouchers (
     code TEXT PRIMARY KEY,
     creator_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
@@ -298,7 +308,7 @@ db.exec(`
   );
   CREATE TABLE IF NOT EXISTS coin_transactions (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    type TEXT NOT NULL CHECK(type IN ('purchase','transfer_sent','transfer_received','withdrawal_hold','withdrawal_refund','voucher_created','voucher_redeemed','voucher_cancelled')),
+    type TEXT NOT NULL CHECK(type IN ('purchase','transfer_sent','transfer_received','withdrawal_hold','withdrawal_refund','voucher_created','voucher_redeemed','voucher_cancelled','call_unlock')),
     purchased_delta INTEGER NOT NULL DEFAULT 0, earned_delta INTEGER NOT NULL DEFAULT 0,
     related_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
     reference_id TEXT,
@@ -307,6 +317,15 @@ db.exec(`
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS coin_transactions_user_idx ON coin_transactions(user_id, created_at DESC);
+  CREATE TABLE IF NOT EXISTS direct_call_unlocks (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK(mode IN ('Voice','Video')),
+    coins_spent INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS direct_call_unlocks_user_idx ON direct_call_unlocks(user_id, expires_at DESC);
   CREATE TABLE IF NOT EXISTS coin_transfer_requests (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     client_request_id TEXT NOT NULL, recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -378,6 +397,34 @@ db.transaction(() => {
       FROM coin_transactions;
       DROP TABLE coin_transactions;
       ALTER TABLE coin_transactions_new RENAME TO coin_transactions;
+      CREATE INDEX IF NOT EXISTS coin_transactions_user_idx ON coin_transactions(user_id, created_at DESC);
+    `);
+  }
+  db.prepare('INSERT INTO schema_migrations (name) VALUES (?)').run(migration);
+})();
+
+// Upgrade existing coin_transactions tables to support direct call Coin unlocks
+db.transaction(() => {
+  const migration = 'coin_transactions_v3_call_unlock';
+  if (db.prepare('SELECT 1 FROM schema_migrations WHERE name = ?').get(migration)) return;
+  const tableSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='coin_transactions'").get() as { sql: string } | undefined)?.sql ?? '';
+  if (!tableSql.includes('call_unlock')) {
+    db.exec(`
+      CREATE TABLE coin_transactions_v3 (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        type TEXT NOT NULL CHECK(type IN ('purchase','transfer_sent','transfer_received','withdrawal_hold','withdrawal_refund','voucher_created','voucher_redeemed','voucher_cancelled','call_unlock')),
+        purchased_delta INTEGER NOT NULL DEFAULT 0, earned_delta INTEGER NOT NULL DEFAULT 0,
+        related_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        reference_id TEXT,
+        note TEXT NOT NULL DEFAULT '',
+        monetary_paise INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO coin_transactions_v3 (id,user_id,type,purchased_delta,earned_delta,related_user_id,reference_id,note,monetary_paise,created_at)
+      SELECT id,user_id,type,purchased_delta,earned_delta,related_user_id,reference_id,note,monetary_paise,created_at
+      FROM coin_transactions;
+      DROP TABLE coin_transactions;
+      ALTER TABLE coin_transactions_v3 RENAME TO coin_transactions;
       CREATE INDEX IF NOT EXISTS coin_transactions_user_idx ON coin_transactions(user_id, created_at DESC);
     `);
   }
