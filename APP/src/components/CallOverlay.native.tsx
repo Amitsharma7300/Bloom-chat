@@ -77,6 +77,7 @@ export default function CallOverlay({
   const peerRef = useRef<any>(null);
   const localRef = useRef<any>(null);
   const remoteRef = useRef<any>(null);
+  const turnConfiguredRef = useRef(false);
   const pendingCandidates = useRef<any[]>([]);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastRequestId = useRef<number | null>(null);
@@ -167,6 +168,7 @@ export default function CallOverlay({
     localRef.current?.getTracks().forEach((track: any) => track.stop());
     localRef.current = null;
     remoteRef.current = null;
+    turnConfiguredRef.current = false;
     pendingCandidates.current = [];
     callIdRef.current = null;
     void stopCallAudio();
@@ -203,6 +205,10 @@ export default function CallOverlay({
       if (peerRef.current) return peerRef.current;
       const stream = await ensureLocalStream(callMode);
       const iceServers = await getIceServers().catch(() => [{ urls: 'stun:stun.l.google.com:19302' }]);
+      turnConfiguredRef.current = iceServers.some((server: any) => {
+        const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+        return urls.some((url: string) => /^turns?:/i.test(url));
+      });
       const peer = new RTCPeerConnection({ iceServers });
       peerRef.current = peer;
       stream.getTracks().forEach((track: any) => {
@@ -226,14 +232,21 @@ export default function CallOverlay({
           streamFromEvent.addTrack(event.track);
         }
         remoteRef.current = streamFromEvent;
-        setRemoteStream(streamFromEvent);
+        // Publish a fresh render stream for every track event. WebRTC often
+        // delivers audio and video separately on the same MediaStream object;
+        // reusing that object can leave RTCView mounted with a black first frame.
+        const renderStream = new RTCMediaStream();
+        streamFromEvent.getTracks?.().forEach((track: any) => renderStream.addTrack(track));
+        setRemoteStream(renderStream);
       };
       peer.onconnectionstatechange = () => {
         if (peer.connectionState === 'connected') setCallPhase('connected');
         if (peer.connectionState === 'failed') {
           Alert.alert(
             'Call could not connect',
-            'The network could not establish a media path. A TURN relay may be required on this network.'
+            turnConfiguredRef.current
+              ? 'The call relay could not establish a media path. Check both devices’ network connections, then try again.'
+              : 'The Bloom call server has no TURN relay configured. Calls between mobile networks may fail until TURN_URL and TURN_SHARED_SECRET are set on the API server.'
           );
           cleanup();
         }
@@ -598,7 +611,10 @@ export default function CallOverlay({
   // - Before remoteStream arrives: show local camera full-screen (zOrder=0) with ringing overlay
   // - Once remoteStream arrives: show remote full-screen (zOrder=0) + self camera in floating PiP (zOrder=1)
   // - Tapping the PiP swaps Main ↔ PiP!
-  const hasBothStreams = isVideo && Boolean(remoteUrl);
+  const hasRemoteVideoTrack = Boolean(
+    remoteStream?.getVideoTracks?.().some((track: any) => track.readyState !== 'ended')
+  );
+  const hasBothStreams = isVideo && Boolean(remoteUrl) && hasRemoteVideoTrack;
   const mainShowsLocal = isVideo && (!hasBothStreams || swapped);
   const mainStreamUrl = mainShowsLocal ? localUrl : remoteUrl;
   const mainMirror = mainShowsLocal ? facingFront : false;
