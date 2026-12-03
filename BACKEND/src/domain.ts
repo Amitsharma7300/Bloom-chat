@@ -5,7 +5,7 @@ export type Gender = 'Man' | 'Woman' | 'Other';
 
 export interface UserRow {
   id: string; token_hash: string | null; bloom_id: string; name: string; avatar: string;
-  country: string; city: string; flag: string; age: number; gender: Gender; language: string;
+  country: string; city: string; flag: string; age: number; age_confirmed?: number; gender: Gender; language: string;
   level: number; verified: number; about: string; interests: string; points: number;
   premium_until: string | null; is_demo: number; theme: 'light' | 'dark'; font_scale: number;
   latitude: number | null; longitude: number | null; area: string; country_code: string;
@@ -212,6 +212,7 @@ export function privateUser(user: UserRow) {
     theme: user.theme,
     fontScale: user.font_scale,
     area: user.area,
+    ageConfirmed: Boolean(user.age_confirmed),
   };
 }
 

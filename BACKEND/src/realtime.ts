@@ -165,14 +165,25 @@ export function attachRealtime(server: Server) {
 
 export function createMessage(conversationId: string, sender: UserRow, type: 'text' | 'image' | 'location' | 'points' | 'call', text: string, metadata: object = {}, oneView = false, media?: { mime: string; bytes: Buffer }) {
   const conversation = conversationForUser(conversationId, sender.id);
-  if (!conversation) throw Object.assign(new Error('Conversation not found'), { statusCode: 404 });
+  if (!conversation) {
+    const raw = db.prepare('SELECT user_a, user_b, ended_at FROM conversations WHERE id = ?').get(conversationId) as { user_a: string; user_b: string; ended_at: string | null } | undefined;
+    if (raw && (raw.user_a === sender.id || raw.user_b === sender.id)) {
+      const otherId = raw.user_a === sender.id ? raw.user_b : raw.user_a;
+      const blocked = Boolean(db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)').get(sender.id, otherId, otherId, sender.id));
+      if (blocked) throw Object.assign(new Error('Either the user has blocked you.'), { statusCode: 403 });
+      throw Object.assign(new Error('The chat has been ended. User has left the chat.'), { statusCode: 404 });
+    }
+    throw Object.assign(new Error('The chat has been ended. User has left the chat.'), { statusCode: 404 });
+  }
+  const recipientId = conversation.user_a === sender.id ? conversation.user_b : conversation.user_a;
+  const blocked = Boolean(db.prepare('SELECT 1 FROM blocks WHERE (user_id = ? AND blocked_id = ?) OR (user_id = ? AND blocked_id = ?)').get(sender.id, recipientId, recipientId, sender.id));
+  if (blocked) throw Object.assign(new Error('Either the user has blocked you.'), { statusCode: 403 });
   const message = { id: id('msg'), conversationId, senderId: sender.id, type, text: oneView ? '' : text, metadata: oneView ? {} : metadata, oneView, viewedAt: null, createdAt: now() };
   db.transaction(() => {
     db.prepare('INSERT INTO messages (id, conversation_id, sender_id, type, text, metadata, created_at, one_view) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(message.id, conversationId, sender.id, type, message.text, JSON.stringify(message.metadata), message.createdAt, Number(oneView));
     if (oneView) db.prepare('INSERT INTO one_view_payloads (message_id, text, metadata) VALUES (?, ?, ?)').run(message.id, text, JSON.stringify(metadata));
     if (media) db.prepare('INSERT INTO message_media (message_id, mime, bytes) VALUES (?, ?, ?)').run(message.id, media.mime, media.bytes);
   })();
-  const recipientId = conversation.user_a === sender.id ? conversation.user_b : conversation.user_a;
   publishToUser(recipientId, { type: 'message.created', message });
   return { message, recipientId };
 }

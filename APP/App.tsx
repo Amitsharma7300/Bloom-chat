@@ -10,7 +10,7 @@ import FriendsScreen from './src/screens/FriendsScreen';
 import PeopleScreen from './src/screens/PeopleScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
-import CreatorScreen from './src/screens/CreatorScreen';
+import CreatorScreen, { CreatorSection } from './src/screens/CreatorScreen';
 import BlockedUsersScreen from './src/screens/BlockedUsersScreen';
 import NearbyScreen from './src/screens/NearbyScreen';
 import DatingCardsScreen from './src/screens/DatingCardsScreen';
@@ -24,6 +24,8 @@ import ComingSoonScreen from './src/screens/ComingSoonScreen';
 import { EndChatScreen, NotificationsScreen } from './src/screens/UtilityScreens';
 import LaunchFlow, { LaunchStep } from './src/components/LaunchFlow';
 import MatchPreferenceModal, { MatchPreference } from './src/components/MatchPreferenceModal';
+import BloomingMatchOverlay from './src/components/BloomingMatchOverlay';
+import AgePromptModal from './src/components/AgePromptModal';
 import MenuDrawer, { MenuDestination } from './src/components/MenuDrawer';
 import BottomNavigation, { BottomTab } from './src/components/BottomNavigation';
 import { ConversationSummary, Partner, SessionUser } from './src/types/chat';
@@ -31,9 +33,13 @@ import type { ChatMode } from './src/types/chat';
 import type { CallMode, IncomingCall } from './src/components/CallOverlay.types';
 import {
   clearRegistration,
+  loadAgeConfirmed,
+  loadCreatorMode,
   loadGenderDoNotAsk,
   loadRegisteredGender,
   RegisteredGender,
+  saveAgeConfirmed,
+  saveCreatorMode,
   saveGenderDoNotAsk,
   saveRegisteredGender,
 } from './src/lib/registration';
@@ -42,9 +48,12 @@ import * as api from './src/lib/api';
 import { AppearanceProvider } from './src/components/ThemedPrimitives';
 import KeyboardSafeView from './src/components/KeyboardSafeView';
 import AdBlockWarning from './src/components/AdBlockWarning';
-import ModernAlertHost from './src/components/ModernAlertHost';
+import VpnBlockScreen from './src/components/VpnBlockScreen';
 import { showDueAd } from './src/lib/ads';
 import { useKeyboard } from './src/lib/useKeyboard';
+import { checkVpnActive } from './src/lib/vpnDetector';
+import { getLaunchPermissionSnapshot } from './src/lib/permissions';
+import { detectCurrentLocation } from './src/lib/location';
 
 type Screen =
   | 'splash'
@@ -102,8 +111,6 @@ export default function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [people, setPeople] = useState<Partner[]>([]);
   const [friends, setFriends] = useState<Partner[]>([]);
-  const [friendsInitialView, setFriendsInitialView] = useState<'Chats' | 'Requests'>('Chats');
-  const [likedInitialTab, setLikedInitialTab] = useState<'sent' | 'received' | 'mutual'>('sent');
   const [incomingRequests, setIncomingRequests] = useState<Partner[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<string[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -115,10 +122,16 @@ export default function App() {
   const [preferenceOpen, setPreferenceOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [creatorMode, setCreatorMode] = useState(false);
+  const [creatorSection, setCreatorSection] = useState<CreatorSection>('all');
   const [adWarning, setAdWarning] = useState(false);
   const [adChecking, setAdChecking] = useState(false);
+  const [vpnBlocked, setVpnBlocked] = useState(false);
+  const [vpnChecking, setVpnChecking] = useState(false);
+  const [ageConfirmed, setAgeConfirmed] = useState(true);
+  const [agePromptOpen, setAgePromptOpen] = useState(false);
+  const [ageSaving, setAgeSaving] = useState(false);
   const [partner, setPartner] = useState<Partner | null>(null);
-  const [strangerLeft, setStrangerLeft] = useState(false);
   const [randomChat, setRandomChat] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [conversationCreatedAt, setConversationCreatedAt] = useState<string | undefined>(undefined);
@@ -129,26 +142,82 @@ export default function App() {
 
   const screenRef = useRef(screen);
   const searchingRef = useRef(searching);
-  const nextSearchFromChat = useRef(false);
   const historyRef = useRef<Screen[]>([]);
   const lastBackPressRef = useRef<number>(0);
   const lastHomeRedirectRef = useRef<number>(0);
   const friendsRef = useRef(friends);
-  const randomChatRef = useRef(randomChat);
-  const conversationsRef = useRef(conversations);
   const conversationIdRef = useRef(conversationId);
   const incomingCallHandling = useRef<string | null>(null);
   const adAttempting = useRef(false);
+  const postPermNextStep = useRef<'start' | 'home'>('home');
+  const lastAgePromptAtRef = useRef<number>(0);
   screenRef.current = screen;
   searchingRef.current = searching;
   friendsRef.current = friends;
-  randomChatRef.current = randomChat;
-  conversationsRef.current = conversations;
   conversationIdRef.current = conversationId;
 
-  useEffect(() => api.onFriendRequestCancelled((receiverId) => {
-    setOutgoingRequests((current) => current.filter((id) => id !== receiverId));
-  }), []);
+  const verifyVpn = useCallback(async () => {
+    setVpnChecking(true);
+    try {
+      const active = await checkVpnActive();
+      setVpnBlocked(active);
+      return active;
+    } finally {
+      setVpnChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCreatorMode().then(setCreatorMode).catch(() => { });
+    void verifyVpn();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void verifyVpn();
+    });
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') void checkVpnActive().then(setVpnBlocked);
+    }, 5000);
+    return () => { sub.remove(); clearInterval(timer); };
+  }, [verifyVpn]);
+
+  const checkAndTriggerPermissions = useCallback(async (nextStepOnDone: 'start' | 'home') => {
+    postPermNextStep.current = nextStepOnDone;
+    const snap = await getLaunchPermissionSnapshot();
+    if (!snap.locationGranted || !snap.notificationGranted) {
+      setLaunchStep('permissions');
+      return true;
+    }
+    setLaunchStep(nextStepOnDone === 'start' ? 'start' : null);
+    return false;
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setAgeConfirmed(true);
+      setAgePromptOpen(false);
+      return;
+    }
+    void loadAgeConfirmed(user.id).then((localOk) => {
+      const confirmed = Boolean(user.ageConfirmed || localOk || (user.age && user.age !== 18));
+      setAgeConfirmed(confirmed);
+      if (confirmed) setAgePromptOpen(false);
+    }).catch(() => { });
+  }, [user?.id, user?.age, user?.ageConfirmed]);
+
+  // Show periodic age-update popup until the user updates/confirms their age
+  useEffect(() => {
+    if (!user || ageConfirmed || launchStep !== null || vpnBlocked || adWarning || searching) return;
+    if (screen === 'splash' || screen === 'chat' || screen === 'end' || screen === 'matching') return;
+
+    const now = Date.now();
+    const waitMs = lastAgePromptAtRef.current === 0 ? 3500 : Math.max(0, 45_000 - (now - lastAgePromptAtRef.current));
+    const timer = setTimeout(() => {
+      if (!ageConfirmed && launchStep === null && !vpnBlocked && screenRef.current !== 'chat' && screenRef.current !== 'end') {
+        lastAgePromptAtRef.current = Date.now();
+        setAgePromptOpen(true);
+      }
+    }, waitMs);
+    return () => clearTimeout(timer);
+  }, [user?.id, ageConfirmed, launchStep, vpnBlocked, adWarning, searching, screen, agePromptOpen]);
 
   const navigateTo = useCallback((next: Screen, options?: { replace?: boolean; reset?: boolean }) => {
     const current = screenRef.current;
@@ -239,18 +308,6 @@ export default function App() {
     void refreshCountsAndUser();
   }, [refreshCountsAndUser]);
 
-  const refreshFriendsAndRequests = useCallback(async () => {
-    const [nextFriends, nextConversations, requests] = await Promise.all([
-      api.getFriends(),
-      api.getConversations(),
-      api.getFriendRequests(),
-    ]);
-    setFriends(nextFriends);
-    setConversations(nextConversations);
-    setIncomingRequests(requests.incoming);
-    setOutgoingRequests(requests.outgoing);
-  }, []);
-
   useEffect(() => {
     if (screen !== 'splash') return;
     let active = true;
@@ -266,10 +323,12 @@ export default function App() {
           if (savedUser) {
             try { await refreshData(); } catch (error) { showError(error); }
             void verifyAds('launch').catch(showError);
-            // Respect "Do not ask again" checkbox for Male/Female selection
+            // Respect "Do not ask again" checkbox for Male/Female selection; then enforce Location/Notifications check
             if (!doNotAskGender) {
               setReturningGenderCheck(true);
               setLaunchStep('gender');
+            } else {
+              void checkAndTriggerPermissions('home');
             }
           } else {
             setReturningGenderCheck(false);
@@ -288,47 +347,9 @@ export default function App() {
   }, [navigateTo, refreshData, screen, showError, verifyAds]);
 
   useEffect(() => {
-    if (!user || (screen !== 'chats' && screen !== 'friends')) return;
-    void refreshFriendsAndRequests().catch(showError);
-    const refreshTimer = setInterval(() => {
-      if (AppState.currentState === 'active') void refreshFriendsAndRequests().catch(() => {});
-    }, 15_000);
-    return () => clearInterval(refreshTimer);
-  }, [refreshFriendsAndRequests, screen, showError, user?.id]);
-
-  useEffect(() => api.onFriendshipChanged((partnerId) => {
-    setFriends((current) => current.filter((friend) => friend.id !== partnerId));
-    setConversations((current) => current.filter((conversation) => conversation.partner.id !== partnerId));
-    setOutgoingRequests((current) => current.filter((id) => id !== partnerId));
-    setIncomingRequests((current) => current.filter((request) => request.id !== partnerId));
-    void refreshData().catch(showError);
-  }), [refreshData, showError]);
-
-  useEffect(() => {
     if (!user) return;
     return api.connectRealtime((event) => {
-      if (event.type === 'friend.added' || event.type === 'friend.requested' || event.type === 'friend.request.declined' || event.type === 'friend.data.changed') {
-        if (event.partnerId) {
-          setFriends((current) => current.filter((friend) => friend.id !== event.partnerId));
-          setConversations((current) => current.filter((conversation) => conversation.partner.id !== event.partnerId));
-          setOutgoingRequests((current) => current.filter((id) => id !== event.partnerId));
-          setIncomingRequests((current) => current.filter((request) => request.id !== event.partnerId));
-        }
-        void refreshData().catch(showError);
-      }
-      if (event.type === 'message.created' && event.message?.conversationId) {
-        const conversation = conversationsRef.current.find((item) => item.id === event.message.conversationId);
-        const isFriendChat = conversation && friendsRef.current.some((friend) => friend.id === conversation.partner.id);
-        if (isFriendChat) {
-          const isOpen = screenRef.current === 'chat' && conversationIdRef.current === conversation.id;
-          void (async () => {
-            try {
-              if (isOpen) await api.markConversationRead(conversation.id);
-              setConversations(await api.getConversations());
-            } catch { /* keep the current unread count until the next refresh */ }
-          })();
-        }
-      }
+      if (event.type === 'friend.added' || event.type === 'friend.requested') void refreshData().catch(showError);
       if (event.type === 'mail.received' || event.type === 'coins.received' || event.type === 'dating.mutual' || event.type === 'dating.liked') {
         void refreshCountsAndUser();
       }
@@ -336,21 +357,18 @@ export default function App() {
       if (event.type === 'conversation.expired' && event.conversationId) {
         setConversations((current) => current.filter((item) => item.id !== event.conversationId));
         if (event.conversationId === conversationIdRef.current && screenRef.current === 'chat') {
-          if (randomChatRef.current) {
-            setRandomChat(false);
-            setStrangerLeft(true);
-          } else {
-            setRandomChat(false); setPartner(null); setConversationId(null); conversationIdRef.current = null; setConversationCreatedAt(undefined); popPreviousScreen('home');
-          }
+          setRandomChat(false); setPartner(null); setConversationId(null); conversationIdRef.current = null; setConversationCreatedAt(undefined); popPreviousScreen('home');
         }
       }
       if (event.type === 'match.ended' && event.conversationId === conversationIdRef.current && screenRef.current === 'chat') {
-        if (randomChatRef.current) {
-          setRandomChat(false);
-          setStrangerLeft(true);
-          searchingRef.current = false;
-          setSearching(false);
-        }
+        setRandomChat(false);
+        setPartner(null);
+        setConversationId(null);
+        conversationIdRef.current = null;
+        setConversationCreatedAt(undefined);
+        popPreviousScreen('home');
+        searchingRef.current = true;
+        setSearching(true);
       }
       if (event.type === 'match.invite' && event.conversationId && !(screenRef.current === 'chat' && conversationIdRef.current === event.conversationId)) {
         const matchedConversationId = String(event.conversationId);
@@ -417,10 +435,9 @@ export default function App() {
     };
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        void refreshData().catch(() => {});
         void reconcileConversations();
         void refreshCountsAndUser();
-        void verifyAds('resume').catch(() => {});
+        void verifyAds('resume').catch(() => { });
         if (screenRef.current === 'home' || screenRef.current === 'end') void presentDueAd();
       }
     });
@@ -428,7 +445,7 @@ export default function App() {
       if (AppState.currentState === 'active') void reconcileConversations();
     }, 60_000);
     return () => { active = false; subscription.remove(); clearInterval(timer); };
-  }, [user?.id, popPreviousScreen, presentDueAd, verifyAds, refreshCountsAndUser, refreshData]);
+  }, [user?.id, popPreviousScreen, presentDueAd, verifyAds, refreshCountsAndUser]);
 
   const register = useCallback(async (selectedGender: RegisteredGender) => {
     const nextUser = await api.createSession(selectedGender);
@@ -444,10 +461,8 @@ export default function App() {
   const matchFound = useCallback((person: Partner) => {
     setPeople((current) => current.filter((item) => item.id !== person.id));
     setPartner(person);
-    setStrangerLeft(false);
     setRandomChat(true);
     searchingRef.current = false;
-    nextSearchFromChat.current = false;
     setSearching(false);
     if (requestedMode === 'Voice' || requestedMode === 'Video') {
       if (user?.premium || directCallUnlocked === requestedMode || directCallUnlocked === 'Video') {
@@ -458,7 +473,6 @@ export default function App() {
   }, [directCallUnlocked, navigateTo, requestedMode, user?.premium]);
 
   const findMatch = useCallback(async (): Promise<Partner | null> => {
-    if (nextSearchFromChat.current && !searchingRef.current) return null;
     const result = await api.createMatch(preference, requestedMode);
     if ('waiting' in result) {
       if (!searchingRef.current && screenRef.current !== 'matching') void api.leaveMatchQueue().catch(showError);
@@ -479,17 +493,8 @@ export default function App() {
     searchingRef.current = false;
     setSearching(false);
     void api.leaveMatchQueue().catch(showError);
-    if (nextSearchFromChat.current) {
-      nextSearchFromChat.current = false;
-      setRandomChat(false);
-      setStrangerLeft(false);
-      setPartner(null);
-      setConversationId(null);
-      conversationIdRef.current = null;
-      setConversationCreatedAt(undefined);
-      navigateTo('home', { reset: true });
-    } else if (screenRef.current === 'matching') popPreviousScreen('home');
-  }, [navigateTo, popPreviousScreen, showError]);
+    if (screenRef.current === 'matching') popPreviousScreen('home');
+  }, [popPreviousScreen, showError]);
 
   const startMatching = useCallback((selected: MatchPreference) => {
     void (async () => {
@@ -498,12 +503,12 @@ export default function App() {
         if (!(await verifyAds('start_chat'))) return;
         setPreference(selected);
         setPreferenceOpen(false);
+        // Stay on the SAME screen and show the in-place blooming logo animation!
         searchingRef.current = true;
-        setSearching(false);
-        navigateTo('matching');
+        setSearching(true);
       } catch (error) { showError(error); }
     })();
-  }, [navigateTo, presentDueAd, showError, verifyAds]);
+  }, [presentDueAd, showError, verifyAds]);
 
   const endCurrentMatch = useCallback(async () => {
     if (conversationId && randomChat) {
@@ -514,24 +519,25 @@ export default function App() {
 
   const nextMatch = useCallback(() => {
     void (async () => {
-      nextSearchFromChat.current = true;
-      setStrangerLeft(false);
-      searchingRef.current = false;
-      setSearching(true);
+      await endCurrentMatch();
+      setPartner(null);
+      setConversationId(null);
+      conversationIdRef.current = null;
+      setConversationCreatedAt(undefined);
+      popPreviousScreen('home');
       try {
-        await endCurrentMatch();
         if (await verifyAds('start_chat')) {
           searchingRef.current = true;
-        } else cancelMatching();
+          setSearching(true);
+        }
       }
-      catch (error) { showError(error); cancelMatching(); }
+      catch (error) { showError(error); }
     })();
-  }, [cancelMatching, endCurrentMatch, showError, verifyAds]);
+  }, [endCurrentMatch, popPreviousScreen, showError, verifyAds]);
 
   const openFriendChat = useCallback(async (person: Partner, initialCallMode?: CallMode) => {
     try {
       const result = await api.openConversation(person.id);
-      setConversations((current) => current.map((item) => item.partner.id === person.id ? { ...item, unreadCount: 0 } : item));
       const userIsPremium = Boolean(user?.premium);
       if (initialCallMode) {
         const unlocked =
@@ -580,18 +586,12 @@ export default function App() {
     try {
       const result = await api.addFriend(person.id);
       if (result.status === 'pending') setOutgoingRequests((current) => current.includes(person.id) ? current : [...current, person.id]);
-      else await refreshData();
-    } catch (error) { throw error; }
-  }, [refreshData]);
+      else void refreshData();
+    } catch (error) { showError(error); }
+  }, [refreshData, showError]);
 
   const acceptFriend = useCallback(async (person: Partner) => {
-    try {
-      const result = await api.acceptFriendRequest(person.id);
-      setFriends((current) => [result.friend, ...current.filter((friend) => friend.id !== result.friend.id)]);
-      setIncomingRequests((current) => current.filter((request) => request.id !== result.friend.id));
-      setFriendsInitialView('Chats');
-      await refreshData();
-    }
+    try { await api.acceptFriendRequest(person.id); await refreshData(); }
     catch (error) { showError(error); }
   }, [refreshData, showError]);
 
@@ -631,6 +631,13 @@ export default function App() {
   }, [planOrigin]);
 
   const goBack = useCallback((): boolean => {
+    if (vpnBlocked) {
+      return true;
+    }
+    if (agePromptOpen) {
+      setAgePromptOpen(false);
+      return true;
+    }
     if (menuOpen) {
       setMenuOpen(false);
       return true;
@@ -725,7 +732,7 @@ export default function App() {
       return true;
     }
     return false;
-  }, [adWarning, cancelMatching, endCurrentMatch, finishPlans, launchStep, menuOpen, navigateTo, popPreviousScreen, preferenceOpen, randomChat, showError]);
+  }, [adWarning, agePromptOpen, cancelMatching, endCurrentMatch, finishPlans, launchStep, menuOpen, navigateTo, popPreviousScreen, preferenceOpen, randomChat, showError, vpnBlocked]);
 
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
@@ -740,8 +747,23 @@ export default function App() {
   }, []);
 
   const navigateMenu = async (destination: MenuDestination) => {
-    const target: Screen = destination === 'friends' ? 'chats' : destination;
-    if (target === 'chats') setFriendsInitialView('Chats');
+    const creatorMap: Partial<Record<MenuDestination, CreatorSection>> = {
+      creator: 'all',
+      creator_verification: 'verification',
+      creator_criteria: 'criteria',
+      creator_kyc: 'kyc',
+      creator_wallet: 'wallet',
+      creator_eligibility: 'eligibility',
+      creator_restriction: 'restriction',
+      creator_subscription: 'subscription',
+    };
+    const mappedSection = creatorMap[destination];
+    if (mappedSection) {
+      setCreatorSection(mappedSection);
+      navigateTo('creator');
+      return;
+    }
+    const target: Screen = destination === 'friends' ? 'chats' : (destination as Screen);
     navigateTo(target);
     try {
       if (target === 'chats') await refreshData();
@@ -756,7 +778,6 @@ export default function App() {
   const friendConversations = conversations.filter(
     (item, index, all) => friends.some((friend) => friend.id === item.partner.id) && all.findIndex((other) => other.partner.id === item.partner.id) === index
   );
-  const unreadChatCount = friendConversations.reduce((total, item) => total + (item.unreadCount ?? 0), 0);
 
   let content: React.ReactNode;
   if (screen === 'splash') content = <SplashScreen />;
@@ -770,14 +791,6 @@ export default function App() {
       currentUserAvatar={user.avatar}
       currentUserGender={user.gender}
       mode="Text"
-      randomMatch={randomChat}
-      searchingNext={searching && nextSearchFromChat.current}
-      strangerLeft={strangerLeft}
-      matchingMode={requestedMode}
-      matchPreference={preference}
-      onFindNextMatch={findMatch}
-      onCancelNextSearch={cancelMatching}
-      onNextMatchFound={matchFound}
       initialCallMode={pendingCallMode}
       directCallUnlocked={directCallUnlocked}
       onInitialCallHandled={() => setPendingCallMode(undefined)}
@@ -797,22 +810,21 @@ export default function App() {
       onBack={handleBack}
       onEnd={() => { navigateTo('end', { replace: true }); void endCurrentMatch(); }}
       onNext={nextMatch}
-      onStartChat={nextMatch}
     />
   );
   else if (screen === 'end' && partner) content = <EndChatScreen partner={partner} conversationId={conversationId ?? undefined} onNext={nextMatch} onBack={handleBack} onHome={goHome} onBlock={blockPartner} />;
-  else if (screen === 'chats' || screen === 'friends') content = <FriendsScreen key={`chats-unified-${friendsInitialView}`} initialView={friendsInitialView} premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={handleBack} onOpenChat={openFriendChat} onOpenBlocked={() => navigateTo('blocked')} onAddFriend={addFriend} onUnfriend={(person) => { setFriends((current) => current.filter((item) => item.id !== person.id)); setConversations((current) => current.filter((item) => item.partner.id !== person.id)); }} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'chats' || screen === 'friends') content = <FriendsScreen key="chats-unified" initialView="Chats" premium={premium} people={friends} requests={incomingRequests} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={handleBack} onOpenChat={openFriendChat} onOpenBlocked={() => navigateTo('blocked')} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'create') content = <ComingSoonScreen onBack={handleBack} />;
   else if (screen === 'search') content = <PeopleScreen key="search" title="Explore" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'suggestions') content = <PeopleScreen key="suggestions" title="Add New Friend" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'nearby' && user) content = <NearbyScreen user={user} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onUserUpdate={setUser} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'dating') content = <DatingCardsScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'history') content = <MatchHistoryScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onUpgradePremium={() => openPlans('upgrade')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'liked') content = <LikedScreen key={`liked-${likedInitialTab}`} initialTab={likedInitialTab} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'liked') content = <LikedScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'review') content = <ReviewScreen onBack={handleBack} />;
   else if (screen === 'mailbox') content = <MailboxScreen key="mailbox-general" initialMailbox="general" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onOpenCreator={() => navigateTo('creator')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'creator_mailbox') content = <MailboxScreen key="mailbox-creator" initialMailbox="creator" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onOpenCreator={() => navigateTo('creator')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'blocked') content = <BlockedUsersScreen onBack={handleBack} onUnblocked={() => { void refreshData().catch(() => {}); }} />;
+  else if (screen === 'blocked') content = <BlockedUsersScreen onBack={handleBack} onUnblocked={() => { void refreshData().catch(() => { }); }} />;
   else if (screen === 'faqs') content = <FaqScreen onBack={handleBack} />;
   else if (screen === 'wallet') content = <WalletScreen friends={friends} people={people} onBack={handleBack} onOpenCreator={() => navigateTo('creator')} onBalanceChanged={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'settings') content = (
@@ -858,22 +870,29 @@ export default function App() {
   else if (screen === 'profile' && user) content = (
     <ProfileScreen
       user={user}
+      ageConfirmed={ageConfirmed}
       unreadGeneralMail={unreadGeneralMail}
       unreadCreatorMail={unreadCreatorMail}
       onBack={handleBack}
       onSettings={() => navigateTo('settings')}
       onFindMatch={() => { setRequestedMode('Text'); setPreferenceOpen(true); }}
       onUserUpdate={setUser}
+      onAgeConfirmed={() => {
+        setAgeConfirmed(true);
+        setAgePromptOpen(false);
+        void saveAgeConfirmed(user.id, true);
+      }}
       onOpenMailbox={() => navigateTo('mailbox')}
       onOpenCreatorMailbox={() => navigateTo('creator_mailbox')}
       onOpenWallet={() => navigateTo('wallet')}
-      onOpenCreator={() => navigateTo('creator')}
+      onOpenCreator={() => { setCreatorSection('all'); navigateTo('creator'); }}
       onOpenBlocked={() => navigateTo('blocked')}
       onOpenFaq={() => navigateTo('faqs')}
     />
   );
   else if (screen === 'creator' && user) content = (
     <CreatorScreen
+      initialSection={creatorSection}
       unreadCreatorMail={unreadCreatorMail}
       onBack={handleBack}
       onOpenCreatorMailbox={() => navigateTo('creator_mailbox')}
@@ -885,21 +904,12 @@ export default function App() {
     <NotificationsScreen
       onBack={handleBack}
       onAllRead={() => setUnreadNotifications(0)}
-      premium={premium}
-      onOpenRequests={() => { setFriendsInitialView('Requests'); navigateTo('chats'); void refreshData().catch(showError); }}
-      onOpenLikes={() => { setLikedInitialTab('received'); navigateTo('liked'); }}
-      onOpenMailbox={(mailbox) => navigateTo(mailbox === 'creator' ? 'creator_mailbox' : 'mailbox')}
-      onAddFriend={addFriend}
-      onUnfriend={(person) => { setFriends((current) => current.filter((item) => item.id !== person.id)); }}
-      onOpenChat={openFriendChat}
-      onBlock={blockPartner}
-      onUpgradePremium={() => openPlans('upgrade')}
-      onCoinsSent={() => { void refreshCountsAndUser(); }}
     />
   );
   else content = (
     <HomeScreen
       premium={premium}
+      theme={user?.theme ?? 'light'}
       points={points}
       coins={coins}
       unreadNotifications={unreadNotifications}
@@ -907,6 +917,11 @@ export default function App() {
       approvedFriendIds={approvedFriendIds}
       outgoingRequests={outgoingRequests}
       onOpenMenu={() => setMenuOpen(true)}
+      onToggleTheme={() => {
+        if (!user) { setLaunchStep('terms'); return; }
+        const nextTheme = user.theme === 'dark' ? 'light' : 'dark';
+        void api.updatePreferences({ theme: nextTheme }).then(setUser).catch(showError);
+      }}
       onStartChat={(mode) => {
         if (!user) { setLaunchStep('terms'); return; }
         if (mode === 'Text') {
@@ -1009,91 +1024,167 @@ export default function App() {
         <View style={[styles.desktop, user?.theme === 'dark' && { backgroundColor: '#180F18' }]}>
           <KeyboardSafeView style={[styles.app, user?.theme === 'dark' && { backgroundColor: '#180F18' }]}>
             <StatusBar style={dark || user?.theme === 'dark' ? 'light' : 'dark'} />
-            {content}
-            {showNavigation && !keyboard.visible && <BottomNavigation active={activeTab} unreadChats={unreadChatCount} onSelect={selectTab} />}
-            <ModernAlertHost />
+            {vpnBlocked ? (
+              <VpnBlockScreen checking={vpnChecking} onRetry={() => { void verifyVpn(); }} />
+            ) : (
+              <>
+                {content}
+                {showNavigation && !keyboard.visible && <BottomNavigation active={activeTab} onSelect={selectTab} />}
 
-            <LaunchFlow
-              step={launchStep}
-              bloomId={user?.bloomId}
-              initialGender={gender}
-              returningUser={returningGenderCheck}
-              onTermsAccepted={async () => {
-                try {
-                  const doNotAsk = await loadGenderDoNotAsk();
-                  if (gender && doNotAsk && !user) await register(gender);
-                  // Legal consent should advance immediately. Ad preflight used to run
-                  // here and could strand the first-run screen when the probe/API was
-                  // unreachable; ad eligibility is checked when the user starts chat.
-                  setAdWarning(false);
-                  setReturningGenderCheck(false);
-                  setLaunchStep(gender && doNotAsk ? 'start' : 'gender');
-                } catch (error) { showError(error); }
-              }}
-              onGenderSelected={async (selected, doNotAskAgain) => {
-                try {
-                  await saveRegisteredGender(selected);
-                  await saveGenderDoNotAsk(doNotAskAgain);
-                  setGender(selected);
-                  if (user) {
-                    if (user.gender !== selected) {
-                      const updated = await api.updateProfile({ gender: selected });
-                      setUser(updated);
+                <LaunchFlow
+                  step={launchStep}
+                  bloomId={user?.bloomId}
+                  initialGender={gender}
+                  returningUser={returningGenderCheck}
+                  onTermsAccepted={async () => {
+                    try {
+                      const doNotAsk = await loadGenderDoNotAsk();
+                      if (gender && doNotAsk && !user) await register(gender);
+                      setAdWarning(false);
+                      setReturningGenderCheck(false);
+                      if (gender && doNotAsk) {
+                        await checkAndTriggerPermissions('start');
+                      } else {
+                        setLaunchStep('gender');
+                      }
+                    } catch (error) { showError(error); }
+                  }}
+                  onGenderSelected={async (selected, doNotAskAgain) => {
+                    try {
+                      await saveRegisteredGender(selected);
+                      await saveGenderDoNotAsk(doNotAskAgain);
+                      setGender(selected);
+                      if (user) {
+                        if (user.gender !== selected) {
+                          const updated = await api.updateProfile({ gender: selected });
+                          setUser(updated);
+                        }
+                        const nextFlow = returningGenderCheck ? 'home' : 'start';
+                        setReturningGenderCheck(false);
+                        await checkAndTriggerPermissions(nextFlow);
+                      } else {
+                        await register(selected);
+                        void verifyAds('gender').catch(showError);
+                        setReturningGenderCheck(false);
+                        await checkAndTriggerPermissions('start');
+                      }
+                    } catch (error) { showError(error); }
+                  }}
+                  onPermissionsComplete={async ({ locationGranted }) => {
+                    if (locationGranted) {
+                      void detectCurrentLocation()
+                        .then((loc) =>
+                          api.updateLocation({
+                            latitude: loc.latitude,
+                            longitude: loc.longitude,
+                            city: loc.city,
+                            area: loc.area,
+                            country: loc.country,
+                            countryCode: loc.countryCode,
+                            originCountry: loc.country,
+                            originCountryCode: loc.countryCode,
+                            locationConsent: true,
+                          })
+                        )
+                        .then(setUser)
+                        .catch(() => { });
                     }
-                    setReturningGenderCheck(false);
-                    setLaunchStep(null);
-                  } else {
-                    await register(selected);
-                    void verifyAds('gender').catch(showError);
-                    setReturningGenderCheck(false);
-                    setLaunchStep('start');
-                  }
-                } catch (error) { showError(error); }
-              }}
-              onSubscribe={(plan) => { void finishPlans(true, plan); }}
-              onSkipPlans={() => { void finishPlans(false); }}
-              onStart={() => {
-                void verifyAds('start_chat').then((allowed) => {
-                  if (allowed) { setLaunchStep(null); setPreferenceOpen(true); }
-                }).catch(showError);
-              }}
-            />
+                    setLaunchStep(postPermNextStep.current === 'start' ? 'start' : null);
+                  }}
+                  onSubscribe={(plan) => { void finishPlans(true, plan); }}
+                  onSkipPlans={() => { void finishPlans(false); }}
+                  onStart={() => {
+                    void verifyAds('start_chat').then((allowed) => {
+                      if (allowed) { setLaunchStep(null); setPreferenceOpen(true); }
+                    }).catch(showError);
+                  }}
+                />
 
-            <MatchPreferenceModal
-              visible={preferenceOpen && launchStep === null}
-              premium={premium}
-              points={points}
-              onClose={() => setPreferenceOpen(false)}
-              onSelect={startMatching}
-              onSubscribe={() => openPlans('upgrade')}
-              onSpendPoints={startMatching}
-            />
+                <MatchPreferenceModal
+                  visible={preferenceOpen && launchStep === null}
+                  premium={premium}
+                  points={points}
+                  onClose={() => setPreferenceOpen(false)}
+                  onSelect={startMatching}
+                  onSubscribe={() => openPlans('upgrade')}
+                  onSpendPoints={startMatching}
+                />
 
-            <MenuDrawer
-              visible={menuOpen && launchStep === null}
-              premium={premium}
-              points={points}
-              coins={coins}
-              unreadGeneralMail={unreadGeneralMail}
-              unreadCreatorMail={unreadCreatorMail}
-              onClose={() => setMenuOpen(false)}
-              onNavigate={(destination) => {
-                if (destination === 'profile') { navigateTo('profile'); return; }
-                void navigateMenu(destination);
-              }}
-            />
+                <BloomingMatchOverlay
+                  visible={searching && launchStep === null}
+                  mode={requestedMode}
+                  preference={preference}
+                  onFindMatch={findMatch}
+                  onCancel={cancelMatching}
+                  onMatch={matchFound}
+                />
 
-            <AdBlockWarning
-              visible={adWarning}
-              busy={adChecking}
-              onRetry={() => {
-                setAdChecking(true);
-                void (user ? verifyAds('retry') : api.checkAdsBeforeRegistration().then((allowed) => { setAdWarning(!allowed); return allowed; }))
-                  .catch(showError)
-                  .finally(() => setAdChecking(false));
-              }}
-              onPremium={() => { setAdWarning(false); openPlans('upgrade'); }}
-            />
+                <AgePromptModal
+                  visible={Boolean(user && agePromptOpen && !ageConfirmed && launchStep === null && !preferenceOpen && !menuOpen)}
+                  currentAge={user?.age ?? 18}
+                  saving={ageSaving}
+                  onSaveAge={async (newAge) => {
+                    if (!user) return;
+                    setAgeSaving(true);
+                    try {
+                      const updated = await api.updateProfile({ age: newAge, ageConfirmed: true });
+                      setUser(updated);
+                      await saveAgeConfirmed(user.id, true);
+                      setAgeConfirmed(true);
+                      setAgePromptOpen(false);
+                    } catch (error) {
+                      showError(error);
+                    } finally {
+                      setAgeSaving(false);
+                    }
+                  }}
+                  onDismiss={() => {
+                    lastAgePromptAtRef.current = Date.now();
+                    setAgePromptOpen(false);
+                  }}
+                />
+
+                <BloomingMatchOverlay
+                  visible={searching && launchStep === null}
+                  mode={requestedMode}
+                  preference={preference}
+                  onFindMatch={findMatch}
+                  onCancel={cancelMatching}
+                  onMatch={matchFound}
+                />
+
+                <MenuDrawer
+                  visible={menuOpen && launchStep === null}
+                  creatorMode={creatorMode}
+                  premium={premium}
+                  points={points}
+                  coins={coins}
+                  unreadGeneralMail={unreadGeneralMail}
+                  unreadCreatorMail={unreadCreatorMail}
+                  onToggleCreatorMode={(next) => {
+                    setCreatorMode(next);
+                    void saveCreatorMode(next);
+                  }}
+                  onClose={() => setMenuOpen(false)}
+                  onNavigate={(destination) => {
+                    if (destination === 'profile') { navigateTo('profile'); return; }
+                    void navigateMenu(destination);
+                  }}
+                />
+
+                <AdBlockWarning
+                  visible={adWarning}
+                  busy={adChecking}
+                  onRetry={() => {
+                    setAdChecking(true);
+                    void (user ? verifyAds('retry') : api.checkAdsBeforeRegistration().then((allowed) => { setAdWarning(!allowed); return allowed; }))
+                      .catch(showError)
+                      .finally(() => setAdChecking(false));
+                  }}
+                  onPremium={() => { setAdWarning(false); openPlans('upgrade'); }}
+                />
+              </>
+            )}
           </KeyboardSafeView>
         </View>
       </AppearanceProvider>

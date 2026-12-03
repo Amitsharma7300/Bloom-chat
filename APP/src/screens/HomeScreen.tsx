@@ -14,6 +14,7 @@ import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
   premium: boolean;
+  theme?: 'light' | 'dark';
   points: number;
   coins?: number;
   unreadNotifications?: number;
@@ -21,6 +22,7 @@ interface Props {
   approvedFriendIds?: string[];
   outgoingRequests?: string[];
   onOpenMenu: () => void;
+  onToggleTheme?: () => void;
   onStartChat: (mode: ChatMode) => void;
   onOpenNotifications: () => void;
   onOpenNearby?: () => void;
@@ -37,20 +39,16 @@ interface Props {
 
 export default function HomeScreen({
   premium,
-  points,
-  coins = 0,
+  theme = 'light',
   unreadNotifications = 0,
   people = [],
   approvedFriendIds = [],
   outgoingRequests = [],
   onOpenMenu,
+  onToggleTheme,
   onStartChat,
   onOpenNotifications,
-  onOpenNearby,
-  onOpenDating,
-  onOpenHistory,
   onOpenWallet,
-  onOpenFaq,
   onAddFriend,
   onOpenChat,
   onBlock,
@@ -61,6 +59,7 @@ export default function HomeScreen({
   const [selectedPerson, setSelectedPerson] = useState<Partner | null>(null);
   const onlinePeople = people.filter((person) => person.online);
   const featuredPeople = onlinePeople.length ? onlinePeople : people;
+  const isDark = theme === 'dark';
 
   return (
     <>
@@ -72,20 +71,30 @@ export default function HomeScreen({
             </TouchableOpacity>
             <BloomLogo compact />
           </View>
+          {/* Exact Topbar Order: 1. Dark Mode Switch · 2. Coin Wallet Symbol · 3. Notifications */}
           <View style={styles.topbarRight}>
             <TouchableOpacity
+              accessibilityRole="switch"
+              accessibilityState={{ checked: isDark }}
+              accessibilityLabel={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              onPress={onToggleTheme}
+              activeOpacity={0.82}
+              style={[styles.themeSwitch, isDark && styles.themeSwitchDark]}
+            >
+              <Ionicons name={isDark ? 'moon' : 'sunny'} size={15} color={isDark ? '#F9D58B' : palette.gold} />
+              <View style={[styles.switchKnob, isDark && styles.switchKnobOn]} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
               accessibilityRole="button"
-              accessibilityLabel="Open Coins and Points"
+              accessibilityLabel="Open Coin Wallet"
               onPress={onOpenWallet}
               activeOpacity={0.82}
-              style={[styles.statusChip, premium && styles.statusChipPro]}
+              style={styles.roundButton}
             >
-              <Ionicons name={premium ? 'diamond' : 'wallet'} size={15} color={premium ? palette.gold : palette.coral} />
-              <View>
-                <Text style={styles.statusChipTitle}>{premium ? 'Bloom PRO' : 'Bloom'}</Text>
-                <Text style={styles.statusChipSub}>{coins} Coins · {points} pts</Text>
-              </View>
+              <Ionicons name="wallet-outline" size={20} color={palette.coral} />
             </TouchableOpacity>
+
             <TouchableOpacity accessibilityLabel="Notifications" onPress={onOpenNotifications} style={styles.roundButton}>
               <Ionicons name="notifications-outline" size={21} color={palette.ink} />
               {unreadNotifications > 0 && <View style={styles.badgeDot} />}
@@ -93,6 +102,7 @@ export default function HomeScreen({
           </View>
         </View>
 
+        {/* 1. Good conversations tagline stays at the top */}
         <View style={styles.welcomeRow}>
           <View>
             <Text style={styles.eyebrow}>{onlinePeople.length ? `${onlinePeople.length} MEMBERS ONLINE` : 'BLOOM COMMUNITY'}</Text>
@@ -100,6 +110,35 @@ export default function HomeScreen({
           </View>
         </View>
 
+        {/* 2. Choose your way to connect moved UP right below the tagline */}
+        <View style={styles.sectionHeadTop}>
+          <Text style={styles.sectionTitle}>Choose your way to connect</Text>
+          <Text style={styles.sectionHint}>{premium ? 'Instant calls (PRO)' : 'Text free · Direct calls PRO/Coins'}</Text>
+        </View>
+        <View style={styles.featureRow}>
+          {[
+            ['chatbubble-ellipses', 'Text', 'Free chat'],
+            ['call', 'Voice', premium ? 'Instant · PRO' : 'PRO / 10 Coins'],
+            ['videocam', 'Video', premium ? 'Instant · PRO' : 'PRO / 20 Coins'],
+          ].map(([icon, title, detail], index) => (
+            <TouchableOpacity
+              key={title}
+              accessibilityRole="button"
+              accessibilityLabel={`Start ${title.toLowerCase()} chat`}
+              onPress={() => onStartChat(title as ChatMode)}
+              activeOpacity={0.78}
+              style={styles.feature}
+            >
+              <View style={[styles.featureIcon, index > 0 && styles.featureIconPremium]}>
+                <Ionicons name={icon as keyof typeof Ionicons.glyphMap} size={21} color={index > 0 ? palette.gold : palette.coral} />
+              </View>
+              <Text style={styles.featureTitle}>{title}</Text>
+              <Text style={styles.featureDetail}>{detail}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* 3. Find a match box placed below Choose your way */}
         <LinearGradient colors={['#2A0B17', '#6C1936', '#8E1838']} style={styles.hero}>
           <View style={styles.glowOne} />
           <View style={styles.glowTwo} />
@@ -133,33 +172,7 @@ export default function HomeScreen({
           </Text>
         </LinearGradient>
 
-        <View style={styles.sectionHead}>
-          <Text style={styles.sectionTitle}>Choose your way to connect</Text>
-          <Text style={styles.sectionHint}>{premium ? 'Instant calls (PRO)' : 'Text free · Direct calls PRO/Coins'}</Text>
-        </View>
-        <View style={styles.featureRow}>
-          {[
-            ['chatbubble-ellipses', 'Text', 'Free chat'],
-            ['call', 'Voice', premium ? 'Instant · PRO' : 'PRO / 10 Coins'],
-            ['videocam', 'Video', premium ? 'Instant · PRO' : 'PRO / 20 Coins'],
-          ].map(([icon, title, detail], index) => (
-            <TouchableOpacity
-              key={title}
-              accessibilityRole="button"
-              accessibilityLabel={`Start ${title.toLowerCase()} chat`}
-              onPress={() => onStartChat(title as ChatMode)}
-              activeOpacity={0.78}
-              style={styles.feature}
-            >
-              <View style={[styles.featureIcon, index > 0 && styles.featureIconPremium]}>
-                <Ionicons name={icon as keyof typeof Ionicons.glyphMap} size={21} color={index > 0 ? palette.gold : palette.coral} />
-              </View>
-              <Text style={styles.featureTitle}>{title}</Text>
-              <Text style={styles.featureDetail}>{detail}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
+        {/* 4. Featured / Online members stays as it is */}
         <View style={styles.sectionHead}>
           <Text style={styles.sectionTitle}>{onlinePeople.length ? 'Online now' : 'Featured members'}</Text>
           <View style={styles.liveLabel}>
@@ -214,18 +227,25 @@ const styles = StyleSheet.create({
   topbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   topbarLeft: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   topbarRight: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  roundButton: { width: 41, height: 41, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF', borderWidth: 1, borderColor: palette.line },
-  statusChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 16, backgroundColor: palette.goldSoft, borderWidth: 1, borderColor: '#ECDAB6' },
-  statusChipPro: { backgroundColor: '#FFF3D6', borderColor: palette.gold },
-  statusChipTitle: { color: palette.ink, fontSize: 9.5, fontWeight: '900' },
-  statusChipSub: { color: palette.inkSoft, fontSize: 8, fontWeight: '800', marginTop: 1 },
+  roundButton: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF', borderWidth: 1, borderColor: palette.line },
+  themeSwitch: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 36, paddingHorizontal: 9, borderRadius: 18, backgroundColor: '#FFF', borderWidth: 1, borderColor: palette.line },
+  themeSwitchDark: { backgroundColor: '#3B2638', borderColor: '#594653' },
+  switchKnob: { width: 14, height: 14, borderRadius: 7, backgroundColor: palette.line },
+  switchKnobOn: { backgroundColor: palette.coral },
   badgeDot: { position: 'absolute', top: 7, right: 7, width: 8, height: 8, borderRadius: 4, backgroundColor: palette.coral, borderWidth: 1.5, borderColor: '#FFF' },
-  welcomeRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginTop: 22, marginBottom: 16 },
+  welcomeRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginTop: 18, marginBottom: 12 },
   eyebrow: { color: palette.coral, fontSize: 8.5, fontWeight: '900', letterSpacing: 1.2 },
   title: { color: palette.ink, fontSize: 28, lineHeight: 32, fontWeight: '900', letterSpacing: -0.8, marginTop: 5 },
-  planPill: { flexDirection: 'row', gap: 5, alignItems: 'center', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 14, backgroundColor: palette.coralSoft },
-  planPillPro: { backgroundColor: palette.goldSoft },
-  planText: { color: palette.inkSoft, fontSize: 9, fontWeight: '900' },
+  sectionHeadTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4, marginBottom: 10 },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 22, marginBottom: 10 },
+  sectionTitle: { color: palette.ink, fontSize: 15, fontWeight: '900' },
+  sectionHint: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '700' },
+  featureRow: { flexDirection: 'row', gap: 8, marginBottom: 18 },
+  feature: { flex: 1, minHeight: 92, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF', borderRadius: 19, borderWidth: 1, borderColor: palette.line },
+  featureIcon: { width: 38, height: 38, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.coralSoft },
+  featureIconPremium: { backgroundColor: palette.goldSoft },
+  featureTitle: { color: palette.ink, fontSize: 10.5, fontWeight: '900', marginTop: 6 },
+  featureDetail: { color: palette.inkMuted, fontSize: 7.5, marginTop: 2 },
   hero: { borderRadius: 29, padding: 19, overflow: 'hidden', ...shadow.card },
   glowOne: { position: 'absolute', width: 190, height: 190, borderRadius: 95, borderWidth: 35, borderColor: 'rgba(255,255,255,0.05)', right: -72, top: -67 },
   glowTwo: { position: 'absolute', width: 130, height: 130, borderRadius: 65, backgroundColor: 'rgba(255,199,214,0.07)', left: -48, bottom: -55 },
@@ -241,25 +261,6 @@ const styles = StyleSheet.create({
   startButton: { height: 54, borderRadius: 27, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', gap: 9 },
   startText: { color: '#FFF', fontSize: 14, fontWeight: '900', flex: 1, textAlign: 'center' },
   privateLine: { color: 'rgba(255,255,255,0.6)', fontSize: 8.5, textAlign: 'center', marginTop: 10 },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 22, marginBottom: 10 },
-  sectionTitle: { color: palette.ink, fontSize: 15, fontWeight: '900' },
-  sectionHint: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '700' },
-  faqLink: { color: palette.coral, fontSize: 10.5, fontWeight: '900' },
-  featureRow: { flexDirection: 'row', gap: 8 },
-  feature: { flex: 1, minHeight: 96, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF', borderRadius: 19, borderWidth: 1, borderColor: palette.line },
-  featureIcon: { width: 39, height: 39, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.coralSoft },
-  featureIconPremium: { backgroundColor: palette.goldSoft },
-  featureTitle: { color: palette.ink, fontSize: 10.5, fontWeight: '900', marginTop: 6 },
-  featureDetail: { color: palette.inkMuted, fontSize: 7.5, marginTop: 2 },
-  quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
-  quickCard: { width: '48.4%', backgroundColor: '#FFFFFF', borderRadius: 18, padding: 13, borderWidth: 1, borderColor: palette.line },
-  quickIcon: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  quickTitle: { color: palette.ink, fontSize: 12, fontWeight: '900', marginTop: 9 },
-  quickSub: { color: palette.inkMuted, fontSize: 9, marginTop: 2, fontWeight: '700' },
-  safety: { flexDirection: 'row', gap: 10, alignItems: 'center', padding: 13, borderRadius: 20, backgroundColor: palette.mintSoft, marginTop: 16 },
-  safetyIcon: { width: 43, height: 43, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF' },
-  safetyTitle: { color: '#285F4E', fontSize: 11, fontWeight: '900' },
-  safetyBody: { color: '#5C8778', fontSize: 8.5, lineHeight: 12.5, marginTop: 3 },
   liveLabel: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   liveLabelText: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '800' },
   people: { gap: 10, paddingRight: 8 },

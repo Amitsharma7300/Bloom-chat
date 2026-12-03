@@ -63,19 +63,6 @@ function newBloomId() {
   throw new Error('Unable to allocate a Bloom ID');
 }
 
-const NAME_ADJECTIVES = ['Bright', 'Kind', 'Calm', 'Golden', 'Gentle', 'Merry', 'Brave', 'Sunny', 'Clever', 'Warm', 'Quiet', 'Lucky', 'Cosmic', 'Velvet', 'Silver', 'Happy', 'Free', 'Curious', 'Dreamy', 'Noble', 'Fresh', 'Hidden', 'Radiant', 'Wild', 'Soft', 'Magic', 'Witty', 'Honest', 'Tender', 'Open', 'Lively', 'Patient', 'Cheerful', 'Steady', 'Jolly', 'Vivid', 'Friendly', 'Fearless', 'Charming', 'Peaceful'];
-const NAME_NOUNS = ['River', 'Meadow', 'Harbor', 'Willow', 'Comet', 'Cedar', 'Robin', 'Lantern', 'Dawn', 'Ocean', 'Sparrow', 'Garden', 'Maple', 'Breeze', 'Clover', 'Beacon', 'Summit', 'Pebble', 'Orchid', 'Panda', 'Canyon', 'Aurora', 'Voyager', 'Monarch', 'Cloud', 'Forest', 'Horizon', 'Otter', 'Juniper', 'Marigold', 'Compass', 'Songbird', 'Skylark', 'Meadowlark', 'Firefly', 'Seashell', 'Daybreak', 'Starling', 'Bluebird', 'Wildflower'];
-
-function newDisplayName() {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    const adjective = NAME_ADJECTIVES[crypto.randomInt(NAME_ADJECTIVES.length)];
-    const noun = NAME_NOUNS[crypto.randomInt(NAME_NOUNS.length)];
-    const candidate = `${adjective} ${noun}`;
-    if (!db.prepare('SELECT 1 FROM users WHERE lower(name)=lower(?)').get(candidate)) return candidate;
-  }
-  return `Kind River ${crypto.randomInt(1000, 10000)}`;
-}
-
 function serializeMessage(row: Record<string, unknown>) {
   return { id: row.id, conversationId: row.conversation_id, senderId: row.sender_id, type: row.type, text: row.text, metadata: JSON.parse(String(row.metadata)), oneView: Boolean(row.one_view), viewedAt: row.viewed_at, createdAt: row.created_at };
 }
@@ -91,7 +78,7 @@ api.post('/sessions', (request, response) => {
   const userId = id('usr');
   const timestamp = now();
   const bloomId = newBloomId();
-  const name = body.name ?? newDisplayName();
+  const name = body.name ?? `Bloom ${bloomId.slice(-4)}`;
   const avatar = `bloom-avatar://${body.gender.toLowerCase()}/${body.gender === 'Other' ? 0 : Number.parseInt(userId.slice(-1), 16) % 2}`;
   db.prepare(`INSERT INTO users (id, token_hash, bloom_id, name, avatar, gender, interests, points, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, '[]', 120, ?, ?)`)
     .run(userId, tokenHash(rawToken), bloomId, name, avatar, body.gender, timestamp, timestamp);
@@ -103,7 +90,7 @@ api.post('/billing/webhook', (request, response) => {
   const secret = process.env.BILLING_WEBHOOK_SECRET;
   const supplied = request.header('x-bloom-billing-secret') ?? '';
   if (!secret || secret.length < 32 || Buffer.byteLength(secret) !== Buffer.byteLength(supplied) ||
-      !crypto.timingSafeEqual(Buffer.from(secret), Buffer.from(supplied))) return response.status(401).json({ error: 'Invalid billing signature' });
+    !crypto.timingSafeEqual(Buffer.from(secret), Buffer.from(supplied))) return response.status(401).json({ error: 'Invalid billing signature' });
   const body = parse(z.object({ userId: z.string(), provider: z.string(), plan: z.string(), externalId: z.string(), status: z.enum(['active', 'cancelled', 'expired']), expiresAt: z.string().datetime().nullable() }), request.body, response); if (!body) return;
   const user = userById(body.userId); if (!user) return response.status(404).json({ error: 'User not found' });
   db.transaction(() => {
@@ -185,6 +172,12 @@ api.patch('/me', (request, response) => {
   const body = parse(z.object({
     name: z.string().trim().min(2).max(24).optional(),
     gender: z.enum(['Man', 'Woman', 'Other']).optional(),
+    age: z.number().int().min(18).max(99).optional(),
+    ageConfirmed: z.boolean().optional(),
+    avatar: z.string().trim().max(1_500_000).refine(
+      (v) => v === '' || v.startsWith('bloom-avatar://') || /^https?:\/\//i.test(v) || /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v),
+      { message: 'Invalid avatar format' }
+    ).optional(),
     about: z.string().trim().max(280).optional(),
     interests: z.array(z.string().trim().min(1).max(30)).max(8).optional(),
     city: z.string().trim().max(50).optional(),
@@ -200,9 +193,14 @@ api.patch('/me', (request, response) => {
   const user = auth(request);
   const locMeta = resolveCountryMeta(body.country ?? user.country, body.countryCode ?? user.country_code);
   const originMeta = resolveCountryMeta(body.originCountry ?? (user.origin_country || locMeta.country), body.originCountryCode ?? (user.origin_country_code || locMeta.countryCode));
+  const nextAge = body.age ?? user.age;
+  const nextAgeConfirmed = body.age !== undefined ? 1 : (body.ageConfirmed !== undefined ? Number(body.ageConfirmed) : Number(user.age_confirmed ?? 0));
   const next = {
     name: body.name ?? user.name,
     gender: body.gender ?? user.gender,
+    age: nextAge,
+    ageConfirmed: nextAgeConfirmed,
+    avatar: body.avatar !== undefined ? (body.avatar || `bloom-avatar://${(body.gender ?? user.gender).toLowerCase()}/0`) : user.avatar,
     about: body.about ?? user.about,
     interests: JSON.stringify(body.interests ?? JSON.parse(user.interests)),
     city: body.city ?? user.city,
@@ -216,8 +214,8 @@ api.patch('/me', (request, response) => {
     language: body.language ?? user.language,
     locationConsent: body.locationConsent === undefined ? user.location_consent : Number(body.locationConsent),
   };
-  db.prepare('UPDATE users SET name=?, gender=?, about=?, interests=?, city=?, area=?, country=?, country_code=?, flag=?, origin_country=?, origin_country_code=?, origin_flag=?, language=?, location_consent=?, updated_at=? WHERE id=?')
-    .run(next.name, next.gender, next.about, next.interests, next.city, next.area, next.country, next.countryCode, next.flag, next.originCountry, next.originCountryCode, next.originFlag, next.language, next.locationConsent, now(), user.id);
+  db.prepare('UPDATE users SET name=?, gender=?, age=?, age_confirmed=?, avatar=?, about=?, interests=?, city=?, area=?, country=?, country_code=?, flag=?, origin_country=?, origin_country_code=?, origin_flag=?, language=?, location_consent=?, updated_at=? WHERE id=?')
+    .run(next.name, next.gender, next.age, next.ageConfirmed, next.avatar, next.about, next.interests, next.city, next.area, next.country, next.countryCode, next.flag, next.originCountry, next.originCountryCode, next.originFlag, next.language, next.locationConsent, now(), user.id);
   response.json({ user: privateUser(refreshUser(user.id)) });
 });
 
@@ -517,8 +515,7 @@ api.post('/friend-requests/:senderId/accept', (request, response) => {
 
 api.delete('/friend-requests/:senderId', (request, response) => {
   const user = auth(request);
-  const removed = db.prepare('DELETE FROM friend_requests WHERE sender_id=? AND receiver_id=?').run(request.params.senderId, user.id);
-  if (removed.changes > 0) publishToUser(request.params.senderId, { type: 'friend.request.declined', partnerId: user.id, at: now() });
+  db.prepare('DELETE FROM friend_requests WHERE sender_id=? AND receiver_id=?').run(request.params.senderId, user.id);
   response.status(204).end();
 });
 
@@ -529,8 +526,6 @@ api.delete('/friends/:friendId', (request, response) => {
     db.prepare('DELETE FROM friends WHERE user_id = ? AND friend_id = ?').run(request.params.friendId, user.id);
     db.prepare('DELETE FROM friend_requests WHERE (sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)').run(user.id, request.params.friendId, request.params.friendId, user.id);
   })();
-  publishToUser(user.id, { type: 'friend.data.changed', partnerId: request.params.friendId, at: now() });
-  publishToUser(request.params.friendId, { type: 'friend.data.changed', partnerId: user.id, at: now() });
   response.status(204).end();
 });
 
@@ -565,9 +560,7 @@ api.post('/blocks/:blockedId', (request, response) => {
   })();
   const activeConversation = db.prepare('SELECT id FROM conversations WHERE ended_at = ? AND ((user_a=? AND user_b=?) OR (user_a=? AND user_b=?)) ORDER BY created_at DESC LIMIT 1').get(timestamp, user.id, blocked.id, blocked.id, user.id) as { id: string } | undefined;
   if (activeConversation) releaseMatch(activeConversation.id);
-  publishToUser(blocked.id, { type: 'conversation.blocked', byUserId: user.id, at: timestamp });
-  publishToUser(user.id, { type: 'friend.data.changed', partnerId: blocked.id, at: timestamp });
-  publishToUser(blocked.id, { type: 'friend.data.changed', partnerId: user.id, at: timestamp });
+  publishToUser(blocked.id, { type: 'conversation.blocked', byUserId: user.id, conversationId: activeConversation?.id, at: timestamp });
   response.status(204).end();
 });
 
@@ -794,36 +787,21 @@ api.post('/points/transfer', (request, response) => {
 
 api.get('/conversations', (request, response) => {
   const user = auth(request);
-  const rows = db.prepare(`SELECT c.*, CASE WHEN c.user_a = @id THEN c.user_b ELSE c.user_a END AS partner_id,
-    (SELECT CASE WHEN m.one_view = 1 THEN 'One View message' ELSE m.text END FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
-    (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_at,
-    (SELECT COUNT(*) FROM messages m LEFT JOIN conversation_reads cr ON cr.conversation_id = c.id AND cr.user_id = @id
-      WHERE m.conversation_id = c.id AND m.sender_id <> @id AND (cr.last_read_at IS NULL OR m.created_at > cr.last_read_at)) AS unread_count
-    FROM conversations c WHERE c.created_at > @cutoff AND (c.user_a = @id OR c.user_b = @id)
-    ORDER BY COALESCE(last_message_at, c.created_at) DESC`).all({ id: user.id, cutoff: new Date(Date.now() - CHAT_LIFETIME_MS).toISOString() }) as Record<string, unknown>[];
-  response.json({ conversations: rows.map((row) => {
-    const partner = userById(String(row.partner_id)) as UserRow;
-    const createdAt = String(row.created_at);
-    return { id: row.id, createdAt, callUnlocks: callUnlockStatus(createdAt, isPremium(user), user.id), partner: { ...publicUser(partner, user), online: isUserOnline(partner.id) }, lastMessage: row.last_message ?? null, updatedAt: row.last_message_at ?? row.created_at, unreadCount: Number(row.unread_count ?? 0), endedAt: row.ended_at };
-  }) });
-});
-
-api.post('/conversations/:conversationId/read', (request, response) => {
-  const user = auth(request);
-  const conversation = db.prepare('SELECT id FROM conversations WHERE id=? AND created_at > ? AND (user_a=? OR user_b=?)')
-    .get(request.params.conversationId, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), user.id, user.id);
-  if (!conversation) return response.status(404).json({ error: 'Conversation not found' });
-  db.prepare(`INSERT INTO conversation_reads (conversation_id, user_id, last_read_at) VALUES (?, ?, ?)
-    ON CONFLICT(conversation_id, user_id) DO UPDATE SET last_read_at=excluded.last_read_at`)
-    .run(request.params.conversationId, user.id, now());
-  response.json({ read: true });
+  const rows = db.prepare(`SELECT c.*, CASE WHEN c.user_a = @id THEN c.user_b ELSE c.user_a END AS partner_id, (SELECT CASE WHEN m.one_view = 1 THEN 'One View message' ELSE m.text END FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message, (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_at FROM conversations c WHERE c.created_at > @cutoff AND (c.user_a = @id OR c.user_b = @id) ORDER BY COALESCE(last_message_at, c.created_at) DESC`).all({ id: user.id, cutoff: new Date(Date.now() - CHAT_LIFETIME_MS).toISOString() }) as Record<string, unknown>[];
+  response.json({
+    conversations: rows.map((row) => {
+      const partner = userById(String(row.partner_id)) as UserRow;
+      const createdAt = String(row.created_at);
+      return { id: row.id, createdAt, callUnlocks: callUnlockStatus(createdAt, isPremium(user), user.id), partner: { ...publicUser(partner, user), online: isUserOnline(partner.id) }, lastMessage: row.last_message ?? null, updatedAt: row.last_message_at ?? row.created_at, endedAt: row.ended_at };
+    })
+  });
 });
 
 api.post('/conversations', (request, response) => {
   const body = parse(z.object({ partnerId: z.string().min(1) }), request.body, response); if (!body) return;
   const user = auth(request); const partner = userById(body.partnerId);
   if (!partner || partner.id === user.id) return response.status(404).json({ error: 'Person not found' });
-  if (isBlockedBetween(user.id, partner.id)) return response.status(403).json({ error: 'Conversation unavailable' });
+  if (isBlockedBetween(user.id, partner.id)) return response.status(403).json({ error: 'Either the user has blocked you.' });
   if (!db.prepare('SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND approved_at IS NOT NULL').get(user.id, partner.id)) return response.status(403).json({ error: 'Accept a friend request before starting a private chat' });
   const existing = db.prepare('SELECT id, created_at, ended_at FROM conversations WHERE created_at > ? AND ((user_a=? AND user_b=?) OR (user_a=? AND user_b=?)) ORDER BY created_at DESC LIMIT 1').get(new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), user.id, partner.id, partner.id, user.id) as { id: string; created_at: string; ended_at: string | null } | undefined;
   const conversationId = existing?.id ?? id('con');
@@ -933,5 +911,10 @@ api.post('/reports', (request, response) => {
       db.prepare('UPDATE conversations SET ended_at = ? WHERE ended_at IS NULL AND ((user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?))').run(timestamp, reporter.id, body.reportedId, body.reportedId, reporter.id);
     }
   })();
+  if (body.alsoBlock && body.reportedId !== reporter.id) {
+    const activeConv = db.prepare('SELECT id FROM conversations WHERE ended_at = ? AND ((user_a=? AND user_b=?) OR (user_a=? AND user_b=?)) ORDER BY created_at DESC LIMIT 1').get(timestamp, reporter.id, body.reportedId, body.reportedId, reporter.id) as { id: string } | undefined;
+    if (activeConv) releaseMatch(activeConv.id);
+    publishToUser(body.reportedId, { type: 'conversation.blocked', byUserId: reporter.id, conversationId: activeConv?.id ?? body.conversationId, at: timestamp });
+  }
   response.status(201).json({ reported: true, reportId, blocked: Boolean(body.alsoBlock) });
 });
