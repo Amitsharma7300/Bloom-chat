@@ -35,6 +35,7 @@ export default function DatingCardsScreen({
   onCoinsSent,
 }: Props) {
   const insets = useSafeAreaInsets();
+  // Explicitly protect images in the Dating / Like section from screenshots
   useScreenProtection('dating-cards-likes', true);
 
   const [cards, setCards] = useState<Partner[]>([]);

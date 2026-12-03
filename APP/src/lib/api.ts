@@ -286,6 +286,10 @@ export async function cancelCoinVoucher(code: string) {
 export async function purchaseCoinsSandbox(coins: number, paymentMethod: 'upi' | 'card' | 'play_store' | 'apple_pay' = 'upi') {
   return request<{ orderId: string; coins: number; amountRupees: number; status: string; wallet: CoinWalletStats }>('/coins/orders/sandbox-purchase', { method: 'POST', body: JSON.stringify({ coins, paymentMethod }) });
 }
+export async function unlockDirectCall(mode: 'Voice' | 'Video') {
+  return request<{ unlocked: boolean; mode: 'Voice' | 'Video'; coinsSpent: number; via: 'premium' | 'coins'; expiresAt?: string; wallet: CoinWalletStats }>('/coins/unlock-direct-call', { method: 'POST', body: JSON.stringify({ mode }) });
+}
+
 export async function openConversation(partnerId: string) {
   return request<{ conversationId: string; createdAt: string; callUnlocks: CallUnlocks; partner: Partner }>('/conversations', { method: 'POST', body: JSON.stringify({ partnerId }) });
 }

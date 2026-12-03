@@ -32,7 +32,7 @@ const FAQ_ITEMS: FaqItem[] = [
     category: 'Calls & Safety',
     icon: 'call-outline',
     question: 'How do audio and video calls work?',
-    answer: 'For free accounts, audio calling unlocks after 3 minutes of chatting together, and video calling unlocks after 5 minutes of chatting. Active Bloom Premium subscribers can initiate audio and video calls immediately without waiting for any timer. Calls also support Speaker, Bluetooth headsets, and phone audio.',
+    answer: 'For free accounts, audio calling unlocks after 1 minute of chatting together, and video calling unlocks after 2 minutes of chatting. Active Bloom Premium subscribers can initiate audio and video calls immediately without waiting for any timer. Calls also support Speaker, Bluetooth headsets, and phone audio.',
   },
   {
     id: 'block-report',

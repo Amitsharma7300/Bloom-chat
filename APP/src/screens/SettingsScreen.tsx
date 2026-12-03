@@ -218,7 +218,10 @@ export default function SettingsScreen({
                 onPress={() => { void toggleScreenProtection(); }}
                 style={styles.deepToggleRow}
               >
-                <Text style={[styles.deepToggleTitle, { flex: 1 }]}>Screenshot Protection</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.deepToggleTitle}>Screenshot Protection</Text>
+                  <Text style={styles.deepToggleSub}>Control capture guard for this device</Text>
+                </View>
                 <View style={[styles.togglePill, screenProtectionOn && styles.togglePillOn]}>
                   <Text style={[styles.toggleText, screenProtectionOn && { color: '#FFFFFF' }]}>
                     {screenProtectionOn ? 'ON' : 'OFF'}

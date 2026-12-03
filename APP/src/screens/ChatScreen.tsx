@@ -19,8 +19,8 @@ import { useKeyboard } from '../lib/useKeyboard';
 import { flagForCountry } from '../lib/location';
 import type { CallMode, CallRequest, IncomingCall } from '../components/CallOverlay.types';
 
-const AUDIO_CALL_UNLOCK_SECONDS = 180;
-const VIDEO_CALL_UNLOCK_SECONDS = 300;
+const AUDIO_CALL_UNLOCK_SECONDS = 60; // 1 minute
+const VIDEO_CALL_UNLOCK_SECONDS = 120; // 2 minutes
 
 const ICEBREAKERS = [
   { emoji: '🌍', text: 'If you could teleport anywhere this weekend, where would you go?' },
@@ -98,6 +98,7 @@ export default function ChatScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboard();
+  // Dedicated screenshot protection for chats, One View messages, and shared images
   useScreenProtection(`chat-${conversationId}`, true);
 
   const scrollRef = useRef<import('react-native').ScrollView>(null);
@@ -211,8 +212,8 @@ export default function ChatScreen({
           event.mode === 'Video' ? 'Video Call Locked' : 'Audio Call Locked',
           event.error ||
           (event.mode === 'Video'
-            ? 'Video calls unlock after 5 minutes of chatting, or upgrade to Premium to call immediately.'
-            : 'Audio calls unlock after 3 minutes of chatting, or upgrade to Premium to call immediately.'),
+            ? 'Video calls unlock after 2 minutes of chatting, or upgrade to Premium to call immediately.'
+            : 'Audio calls unlock after 1 minute of chatting, or upgrade to Premium to call immediately.'),
           [
             { text: 'Keep Chatting', style: 'cancel' },
             { text: 'Get Premium', onPress: () => onPremium?.() },
@@ -371,7 +372,7 @@ export default function ChatScreen({
     if (callMode === 'Voice' && !audioUnlocked) {
       Alert.alert(
         'Audio Call Unlocks After 1 Minute',
-        `Free accounts unlock Audio Call after 3 minutes of chatting (${formatTimer(audioRemaining)} left). Upgrade to Bloom Premium to call immediately without waiting!`,
+        `Free accounts unlock Audio Call after 1 minute of chatting (${formatTimer(audioRemaining)} left). Upgrade to Bloom Premium to call immediately without waiting!`,
         [
           { text: 'Keep Chatting', style: 'cancel' },
           { text: 'Get Premium', onPress: () => onPremium?.() },
@@ -382,7 +383,7 @@ export default function ChatScreen({
     if (callMode === 'Video' && !videoUnlocked) {
       Alert.alert(
         'Video Call Unlocks After 2 Minutes',
-        `Free accounts unlock Video Call after 5 minutes of chatting (${formatTimer(videoRemaining)} left). Upgrade to Bloom Premium to call immediately without waiting!`,
+        `Free accounts unlock Video Call after 2 minutes of chatting (${formatTimer(videoRemaining)} left). Upgrade to Bloom Premium to call immediately without waiting!`,
         [
           { text: 'Keep Chatting', style: 'cancel' },
           { text: 'Get Premium', onPress: () => onPremium?.() },

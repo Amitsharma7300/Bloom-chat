@@ -65,7 +65,8 @@ export function useScreenProtectionState(): boolean {
 }
 
 /**
- * Silently enforces the device preference across app screens
+ * Silently prevents screen capture on Android (FLAG_SECURE via expo-screen-capture)
+ * and blocks capture shortcuts on web, governed by the deep Settings ON/OFF preference
  * (defaults to ON). Never displays any visible UI text or alert banners.
  */
 export function useScreenProtection(key = 'bloom-global', enabled = true, onScreenshotAttempt?: () => void) {

@@ -86,10 +86,7 @@ export default function MenuDrawer({
   onNavigate: (destination: MenuDestination) => void;
 }) {
   const insets = useSafeAreaInsets();
-  const creatorToolsIndex = userModeItems.length - 1;
-  const displayedItems = creatorMode
-    ? [...userModeItems.slice(0, creatorToolsIndex), ...creatorModeExtraItems, userModeItems[creatorToolsIndex]]
-    : userModeItems;
+  const displayedItems = creatorMode ? [...userModeItems, ...creatorModeExtraItems] : userModeItems;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -105,7 +102,7 @@ export default function MenuDrawer({
           <ScrollView style={styles.scroll} contentContainerStyle={styles.items} showsVerticalScrollIndicator={false}>
             {displayedItems.map((item, idx) => {
               const unreadCount = item.key === 'mailbox' ? unreadGeneralMail : item.key === 'creator_mailbox' ? unreadCreatorMail : 0;
-              const isCreatorSectionStart = creatorMode && idx === creatorToolsIndex;
+              const isCreatorSectionStart = creatorMode && idx === userModeItems.length;
               return (
                 <React.Fragment key={item.key}>
                   {isCreatorSectionStart && (
@@ -187,13 +184,13 @@ export default function MenuDrawer({
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(25,8,15,0.6)' },
-  drawer: { width: '72%', maxWidth: 310, height: '92%', alignSelf: 'center', backgroundColor: palette.canvas, paddingHorizontal: 15, ...shadow.card },
-  head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 44 },
+  backdrop: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(25,8,15,0.6)' },
+  drawer: { width: '78%', maxWidth: 340, backgroundColor: palette.canvas, paddingHorizontal: 15, ...shadow.card },
+  head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 28 },
   close: { width: 35, height: 35, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF', borderWidth: 1, borderColor: palette.line },
   scroll: { flexGrow: 0, flexShrink: 1 },
   items: { paddingBottom: 6 },
-  item: { minHeight: 39, flexDirection: 'row', gap: 10, alignItems: 'center', borderBottomWidth: 1, borderBottomColor: palette.line, paddingVertical: 4 },
+  item: { minHeight: 42, flexDirection: 'row', gap: 10, alignItems: 'center', borderBottomWidth: 1, borderBottomColor: palette.line, paddingVertical: 5 },
   itemIcon: { width: 30, height: 30, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.coralSoft },
   creatorIcon: { backgroundColor: palette.violetSoft },
   proIcon: { backgroundColor: palette.goldSoft },

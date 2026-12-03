@@ -29,6 +29,8 @@ interface Props {
   onOpenCreatorMailbox: () => void;
   onOpenWallet: () => void;
   onOpenCreator: () => void;
+  onOpenBlocked: () => void;
+  onOpenFaq: () => void;
 }
 
 const INTEREST_PRESETS = ['Music', 'Travel', 'Movies', 'Coffee', 'Tech', 'Fitness', 'Books', 'Gaming', 'Cricket', 'Food', 'Art', 'Anime'];
@@ -47,6 +49,8 @@ export default function ProfileScreen({
   onOpenCreatorMailbox,
   onOpenWallet,
   onOpenCreator,
+  onOpenBlocked,
+  onOpenFaq,
 }: Props) {
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboard();
@@ -385,7 +389,9 @@ export default function ProfileScreen({
         <Text style={styles.sectionTitle}>Wallet, Safety & Help</Text>
         <View style={styles.menuCard}>
           <ProfileRow icon="wallet-outline" title="Coins, Vouchers & Trade" sub={`Balance: ${user.coins ?? 0} Coins (₹${user.coins ?? 0})`} onPress={onOpenWallet} />
-          <ProfileRow icon="sparkles-outline" title="Creator Hub & Withdrawals" sub={user.isCreator ? 'Approved Creator account' : 'Apply to verify & earn Coins'} onPress={onOpenCreator} last />
+          <ProfileRow icon="sparkles-outline" title="Creator Hub & Withdrawals" sub={user.isCreator ? 'Approved Creator account' : 'Apply to verify & earn Coins'} onPress={onOpenCreator} />
+          <ProfileRow icon="ban-outline" title="Blocked Users" sub="View & unblock blocked accounts" onPress={onOpenBlocked} />
+          <ProfileRow icon="help-circle-outline" title="FAQs & Help Center" sub="Calls, safety, Premium & Coins guide" onPress={onOpenFaq} last />
         </View>
 
         <View style={styles.rowBetweenHeader}>
