@@ -113,13 +113,13 @@ export default function HomeScreen({
         {/* 2. Choose your way to connect moved UP right below the tagline */}
         <View style={styles.sectionHeadTop}>
           <Text style={styles.sectionTitle}>Choose your way to connect</Text>
-          <Text style={styles.sectionHint}>{premium ? 'Instant calls (PRO)' : 'Text free · Direct calls PRO/Coins'}</Text>
+          <Text style={styles.sectionHint}>{premium ? 'Instant calls · Premium' : 'Text free · Calls after 3m / 5m'}</Text>
         </View>
         <View style={styles.featureRow}>
           {[
             ['chatbubble-ellipses', 'Text', 'Free chat'],
-            ['call', 'Voice', premium ? 'Instant · PRO' : 'PRO / 10 Coins'],
-            ['videocam', 'Video', premium ? 'Instant · PRO' : 'PRO / 20 Coins'],
+            ['call', 'Voice', premium ? 'Instant · Premium' : '3 min chat or Premium'],
+            ['videocam', 'Video', premium ? 'Instant · Premium' : '5 min chat or Premium'],
           ].map(([icon, title, detail], index) => (
             <TouchableOpacity
               key={title}
@@ -150,7 +150,7 @@ export default function HomeScreen({
           <Text style={styles.heroBody}>
             {premium
               ? 'Random matching is free. Your Bloom Premium unlocks instant audio & video calls.'
-              : 'Text chat is free (Audio at 1m, Video at 2m). Start direct Voice/Video with Premium or Coins.'}
+              : 'Text chat is free. Audio unlocks after 3 minutes and video after 5 minutes. Premium starts calls immediately.'}
           </Text>
           <View style={styles.faceStack}>
             {featuredPeople.slice(0, 4).map((person, index) => (

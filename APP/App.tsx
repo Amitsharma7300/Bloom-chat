@@ -99,7 +99,6 @@ function initialScreen(): Screen {
 }
 
 export default function App() {
-  // Global screenshot protection across the app (reinforced on Chat & Dating/Like screens)
   useScreenProtection('bloom-global', true);
   const keyboard = useKeyboard();
 
@@ -550,9 +549,10 @@ export default function App() {
           const mins = Math.floor(remaining / 60);
           const secs = remaining % 60;
           const timeLeft = `${mins}:${String(secs).padStart(2, '0')}`;
+          const waitText = initialCallMode === 'Video' ? '5 minutes' : '3 minutes';
           Alert.alert(
-            initialCallMode === 'Video' ? 'Video Call — 2 Min Chat or Premium' : 'Audio Call — 1 Min Chat or Premium',
-            `Free users unlock ${initialCallMode === 'Video' ? 'Video' : 'Audio'} Call after ${initialCallMode === 'Video' ? '2 minutes' : '1 minute'} of chatting (${timeLeft} remaining). Upgrade to Bloom Premium to call immediately without waiting.`,
+            initialCallMode === 'Video' ? 'Video Call — 5 Min Chat or Premium' : 'Audio Call — 3 Min Chat or Premium',
+            `Free users unlock ${initialCallMode === 'Video' ? 'Video' : 'Audio'} Call after ${waitText} of chatting (${timeLeft} remaining). Upgrade to Bloom Premium to call immediately without waiting.`,
             [
               {
                 text: 'Open Text Chat',
@@ -632,65 +632,69 @@ export default function App() {
 
   const goBack = useCallback((): boolean => {
     if (vpnBlocked) {
+      lastBackPressRef.current = 0;
       return true;
     }
     if (agePromptOpen) {
+      lastBackPressRef.current = 0;
       setAgePromptOpen(false);
       return true;
     }
     if (menuOpen) {
+      lastBackPressRef.current = 0;
       setMenuOpen(false);
       return true;
     }
     if (preferenceOpen) {
+      lastBackPressRef.current = 0;
       setPreferenceOpen(false);
       return true;
     }
     if (searchingRef.current) {
+      lastBackPressRef.current = 0;
       cancelMatching();
       return true;
     }
     if (adWarning) {
+      lastBackPressRef.current = 0;
       return true;
     }
     if (launchStep === 'plans') {
+      lastBackPressRef.current = 0;
       void finishPlans(false);
       return true;
     }
     if (launchStep !== null) {
+      lastBackPressRef.current = 0;
       return true;
     }
     const current = screenRef.current;
     if (current === 'splash') return true;
 
     const nowMs = Date.now();
-    // Double-click Back on any non-Home page navigates directly to Home
-    if (current !== 'home') {
-      const isDoubleBack = nowMs - lastBackPressRef.current < 450;
-      if (isDoubleBack) {
-        lastBackPressRef.current = 0;
-        lastHomeRedirectRef.current = nowMs;
-        if (current === 'matching') void api.leaveMatchQueue().catch(showError);
-        if (current === 'chat') {
-          if (randomChat) void endCurrentMatch();
-          setPartner(null);
-          setConversationId(null);
-          conversationIdRef.current = null;
-          setConversationCreatedAt(undefined);
-          setIncomingCall(null);
-          setIncomingConversationId(null);
-          setPendingCallMode(undefined);
-        }
-        if (current === 'end') {
-          setPartner(null);
-          setConversationId(null);
-          conversationIdRef.current = null;
-          setConversationCreatedAt(undefined);
-        }
-        navigateTo('home', { reset: true });
-        return true;
+    const isDoubleBack = nowMs - lastBackPressRef.current < 500;
+    lastBackPressRef.current = isDoubleBack ? 0 : nowMs;
+    if (isDoubleBack) {
+      lastHomeRedirectRef.current = nowMs;
+      if (current === 'matching') void api.leaveMatchQueue().catch(showError);
+      if (current === 'chat') {
+        if (randomChat) void endCurrentMatch();
+        setPartner(null);
+        setConversationId(null);
+        conversationIdRef.current = null;
+        setConversationCreatedAt(undefined);
+        setIncomingCall(null);
+        setIncomingConversationId(null);
+        setPendingCallMode(undefined);
       }
-      lastBackPressRef.current = nowMs;
+      if (current === 'end') {
+        setPartner(null);
+        setConversationId(null);
+        conversationIdRef.current = null;
+        setConversationCreatedAt(undefined);
+      }
+      navigateTo('home', { reset: true });
+      return true;
     }
 
     if (current === 'matching') {
@@ -886,8 +890,6 @@ export default function App() {
       onOpenCreatorMailbox={() => navigateTo('creator_mailbox')}
       onOpenWallet={() => navigateTo('wallet')}
       onOpenCreator={() => { setCreatorSection('all'); navigateTo('creator'); }}
-      onOpenBlocked={() => navigateTo('blocked')}
-      onOpenFaq={() => navigateTo('faqs')}
     />
   );
   else if (screen === 'creator' && user) content = (
@@ -931,8 +933,8 @@ export default function App() {
           }).catch(showError);
           return;
         }
-        // Direct Voice / Video from Homepage requires active Premium OR Coins (10 Coins for Voice, 20 Coins for Video).
-        // Text chat remains completely free with the 3m Audio / 5m Video unlock timer unchanged.
+        // Immediate Voice / Video calls require Premium. Free users can start Text chat
+        // and unlock calls after the chat timers.
         if (premium) {
           setDirectCallUnlocked(mode);
           void verifyAds('start_chat').then((allowed) => {
@@ -940,34 +942,11 @@ export default function App() {
           }).catch(showError);
           return;
         }
-        const cost = mode === 'Video' ? 20 : 10;
-        const waitText = mode === 'Video' ? '2 minutes' : '1 minute';
+        const waitText = mode === 'Video' ? '5 minutes' : '3 minutes';
         Alert.alert(
-          `Direct ${mode} Call`,
-          `Text chat is free (${mode === 'Video' ? 'Video' : 'Audio'} unlocks after ${waitText} of chatting). To start a Direct ${mode} Call right away, use ${cost} Coins (balance: ${coins} Coins) or upgrade to Bloom Premium.`,
+          'Bloom Premium Required',
+          `Free users can start a text chat now. ${mode} calls unlock after ${waitText} of chatting, or upgrade to Bloom Premium to start immediately.`,
           [
-            {
-              text: coins >= cost ? `Use ${cost} Coins` : `Get Coins (${cost} needed)`,
-              onPress: () => {
-                if (coins < cost) {
-                  navigateTo('wallet');
-                  return;
-                }
-                void (async () => {
-                  try {
-                    const allowed = await verifyAds('start_chat');
-                    if (!allowed) return;
-                    await api.unlockDirectCall(mode);
-                    await refreshCountsAndUser();
-                    setDirectCallUnlocked(mode);
-                    setRequestedMode(mode);
-                    setPreferenceOpen(true);
-                  } catch (error) {
-                    showError(error);
-                  }
-                })();
-              },
-            },
             { text: 'Get Premium', onPress: () => openPlans('upgrade') },
             {
               text: 'Free Text Chat',

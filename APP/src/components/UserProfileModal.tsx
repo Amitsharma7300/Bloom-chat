@@ -411,8 +411,8 @@ export default function UserProfileModal({
                       }
                       if (!canCallNow) {
                         Alert.alert(
-                          'Audio Call — 1 Min Chat or Premium',
-                          'Free accounts unlock Audio Call after 1 minute of chatting. Upgrade to Bloom Premium to start Audio Calls immediately without waiting.',
+                          'Audio Call — 3 Min Chat or Premium',
+                          'Free accounts unlock Audio Call after 3 minutes of chatting. Upgrade to Bloom Premium to start Audio Calls immediately without waiting.',
                           [
                             { text: 'Not now', style: 'cancel' },
                             { text: 'Get Premium', onPress: () => { onClose(); onUpgradePremium?.(); } },
@@ -441,7 +441,7 @@ export default function UserProfileModal({
                     </View>
                     <Text style={styles.interactTitle}>Audio Call</Text>
                     <Text style={[styles.interactSub, (premium || audioUnlocked) && { color: '#285F4E' }]}>
-                      {premium ? 'Instant · PRO' : audioUnlocked ? 'Unlocked' : '1m / PRO'}
+                      {premium ? 'Instant · PRO' : audioUnlocked ? 'Unlocked' : '3m / PRO'}
                     </Text>
                   </TouchableOpacity>
 
@@ -461,8 +461,8 @@ export default function UserProfileModal({
                       }
                       if (!canCallNow) {
                         Alert.alert(
-                          'Video Call — 2 Min Chat or Premium',
-                          'Free accounts unlock Video Call after 2 minutes of chatting. Upgrade to Bloom Premium to start Video Calls immediately without waiting.',
+                          'Video Call — 5 Min Chat or Premium',
+                          'Free accounts unlock Video Call after 5 minutes of chatting. Upgrade to Bloom Premium to start Video Calls immediately without waiting.',
                           [
                             { text: 'Not now', style: 'cancel' },
                             { text: 'Get Premium', onPress: () => { onClose(); onUpgradePremium?.(); } },
@@ -491,7 +491,7 @@ export default function UserProfileModal({
                     </View>
                     <Text style={styles.interactTitle}>Video Call</Text>
                     <Text style={[styles.interactSub, (premium || videoUnlocked) && { color: '#285F4E' }]}>
-                      {premium ? 'Instant · PRO' : videoUnlocked ? 'Unlocked' : '2m / PRO'}
+                      {premium ? 'Instant · PRO' : videoUnlocked ? 'Unlocked' : '5m / PRO'}
                     </Text>
                   </TouchableOpacity>
                 </View>

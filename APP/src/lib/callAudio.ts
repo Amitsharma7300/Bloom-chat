@@ -1,4 +1,4 @@
-import { NativeModules, Platform } from 'react-native';
+import { NativeModules, PermissionsAndroid, Platform } from 'react-native';
 
 export type AudioRoute = 'bluetooth' | 'speaker' | 'earpiece';
 
@@ -49,6 +49,7 @@ export async function startCallAudio(mode: 'Voice' | 'Video', defaultSpeaker: bo
   if (Platform.OS === 'web') return { route: fallback, bluetoothAvailable: false, bluetoothName: null, switched: true };
   try {
     if (nativeAudio?.startCallAudio) {
+      await requestBluetoothConnectPermission();
       const res = await nativeAudio.startCallAudio(defaultSpeaker);
       return normalizeState(res, fallback);
     }
@@ -70,6 +71,7 @@ export async function setAudioRoute(route: AudioRoute): Promise<AudioRouteState>
   if (Platform.OS === 'web') return { route, bluetoothAvailable: false, bluetoothName: null, switched: route !== 'bluetooth' };
   try {
     if (nativeAudio?.setAudioRoute) {
+      if (route === 'bluetooth') await requestBluetoothConnectPermission();
       const res = await nativeAudio.setAudioRoute(route);
       return normalizeState(res, route);
     }
@@ -89,6 +91,13 @@ export async function setAudioRoute(route: AudioRoute): Promise<AudioRouteState>
     // Graceful no-op when native audio router isn't linked
   }
   return { route: route === 'bluetooth' ? 'earpiece' : route, bluetoothAvailable: false, bluetoothName: null, switched: route !== 'bluetooth' };
+}
+
+async function requestBluetoothConnectPermission(): Promise<void> {
+  if (Platform.OS !== 'android' || Number(Platform.Version) < 31) return;
+  const permission = PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT;
+  if (!permission || await PermissionsAndroid.check(permission)) return;
+  await PermissionsAndroid.request(permission);
 }
 
 export async function getAudioState(): Promise<AudioRouteState> {
