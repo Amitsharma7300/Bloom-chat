@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Image, Keyboard, Modal, StyleSheet } from 'react-native';
+import { Alert, AppState, Image, Modal, StyleSheet } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from '../components/ThemedPrimitives';
@@ -13,24 +13,40 @@ import PersonAvatar from '../components/PersonAvatar';
 import CallOverlay from '../components/CallOverlay';
 import UserProfileModal from '../components/UserProfileModal';
 import ReportModal from '../components/ReportModal';
-import EmojiGifTray, { GifChoice } from '../components/EmojiGifTray';
 import { useScreenProtection } from '../lib/screenProtection';
 import { useKeyboard } from '../lib/useKeyboard';
 import { flagForCountry } from '../lib/location';
 import type { CallMode, CallRequest, IncomingCall } from '../components/CallOverlay.types';
+import BloomingMatchOverlay from '../components/BloomingMatchOverlay';
+import type { MatchPreference } from '../components/MatchPreferenceModal';
 
 const AUDIO_CALL_UNLOCK_SECONDS = 60; // 1 minute
 const VIDEO_CALL_UNLOCK_SECONDS = 120; // 2 minutes
 
 const ICEBREAKERS = [
-  { emoji: '🌍', text: 'If you could teleport anywhere this weekend, where would you go?' },
+  { emoji: '🌍', text: 'If you could travel anywhere this year, where would you go?' },
   { emoji: '🍕', text: 'Pizza or biryani for the rest of your life?' },
-  { emoji: '🎵', text: 'What song is stuck in your head right now?' },
-  { emoji: '🎬', text: 'What movie or show could you rewatch ten times?' },
-  { emoji: '☕', text: 'Late-night deep talks or early-morning coffee walks?' },
+  { emoji: '🎵', text: 'What song have you been listening to on repeat?' },
+  { emoji: '🎬', text: 'What movie could you watch again and again?' },
+  { emoji: '☕', text: 'Coffee, tea, or something else?' },
+  { emoji: '🐾', text: 'What animal would you choose as a pet?' },
+  { emoji: '✨', text: 'What small thing always makes your day better?' },
+  { emoji: '🍳', text: 'What is your favorite thing to eat?' },
+  { emoji: '📚', text: 'What book or story stayed with you?' },
+  { emoji: '🎮', text: 'What game do you never get bored of?' },
+  { emoji: '🌅', text: 'Are you more of a sunrise or sunset person?' },
+  { emoji: '🧳', text: 'What is the best trip you have ever taken?' },
+  { emoji: '🎤', text: 'If you had to sing karaoke, what would you pick?' },
+  { emoji: '🍰', text: 'What dessert could you never say no to?' },
+  { emoji: '🦸', text: 'If you had one superpower for a day, what would it be?' },
+  { emoji: '💡', text: 'What is something new you would love to learn?' },
+  { emoji: '🏖️', text: 'Perfect day off: beach, mountains, or at home?' },
+  { emoji: '😂', text: 'What is the funniest thing that happened to you recently?' },
+  { emoji: '🌙', text: 'What do you like doing on a quiet evening?' },
+  { emoji: '🎁', text: 'What is the best gift you have ever received?' },
 ];
 
-interface Message { id: string; mine: boolean; text: string; time: string; type: ChatMessage['type']; oneView: boolean; viewedAt: string | null; gifUrl?: string | null; }
+interface Message { id: string; mine: boolean; text: string; time: string; type: ChatMessage['type']; oneView: boolean; viewedAt: string | null; }
 interface Props {
   partner: Partner;
   conversationId: string;
@@ -39,6 +55,14 @@ interface Props {
   currentUserAvatar?: string;
   currentUserGender: Gender;
   mode: ChatMode;
+  randomMatch?: boolean;
+  searchingNext: boolean;
+  strangerLeft: boolean;
+  matchingMode: ChatMode;
+  matchPreference: MatchPreference;
+  onFindNextMatch: () => Promise<Partner | null>;
+  onCancelNextSearch: () => void;
+  onNextMatchFound: (partner: Partner) => void;
   topic: string;
   initialCallMode?: CallMode;
   directCallUnlocked?: CallMode | null;
@@ -58,6 +82,7 @@ interface Props {
   onBack?: () => void;
   onEnd: () => void;
   onNext: () => void;
+  onStartChat: () => void;
 }
 type Sheet = 'icebreaker' | 'media' | null;
 
@@ -76,6 +101,14 @@ export default function ChatScreen({
   currentUserAvatar,
   currentUserGender,
   mode,
+  randomMatch = false,
+  searchingNext,
+  strangerLeft,
+  matchingMode,
+  matchPreference,
+  onFindNextMatch,
+  onCancelNextSearch,
+  onNextMatchFound,
   topic,
   initialCallMode,
   directCallUnlocked = null,
@@ -95,6 +128,7 @@ export default function ChatScreen({
   onBack,
   onEnd,
   onNext,
+  onStartChat,
 }: Props) {
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboard();
@@ -110,12 +144,10 @@ export default function ChatScreen({
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [friend, setFriend] = useState(isFriend);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
-  const [emojiTrayOpen, setEmojiTrayOpen] = useState(false);
-  const [icebreakerIdx, setIcebreakerIdx] = useState(0);
+  const [icebreakerOptions, setIcebreakerOptions] = useState(ICEBREAKERS);
   const [micOn, setMicOn] = useState(true);
   const [cameraOn, setCameraOn] = useState(true);
   const [speakerOn, setSpeakerOn] = useState(mode === 'Video');
@@ -124,6 +156,7 @@ export default function ChatScreen({
   const [callRequest, setCallRequest] = useState<CallRequest | null>(null);
   const [oneView, setOneView] = useState(false);
   const [oneViewContent, setOneViewContent] = useState<{ text: string; image: string | null } | null>(null);
+  const [pendingPhoto, setPendingPhoto] = useState<{ uri: string; base64: string } | null>(null);
   const openingOneView = useRef(false);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const partnerTypingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -167,19 +200,15 @@ export default function ChatScreen({
   }, []);
 
   const toLocalMessage = useCallback(
-    (message: ChatMessage): Message => {
-      const meta = (message.metadata ?? {}) as Record<string, unknown>;
-      return {
-        id: message.id,
-        mine: message.senderId === currentUserId,
-        text: message.text,
-        type: message.type,
-        oneView: Boolean(message.oneView),
-        viewedAt: message.viewedAt ?? null,
-        gifUrl: meta.kind === 'gif' && typeof meta.gifUrl === 'string' ? meta.gifUrl : null,
-        time: new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-    },
+    (message: ChatMessage): Message => ({
+      id: message.id,
+      mine: message.senderId === currentUserId,
+      text: message.text,
+      type: message.type,
+      oneView: Boolean(message.oneView),
+      viewedAt: message.viewedAt ?? null,
+      time: new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    }),
     [currentUserId]
   );
 
@@ -188,11 +217,12 @@ export default function ChatScreen({
     void api.getConversationDetails(conversationId).then((details) => {
       if (!active) return;
       setMessages(details.messages.map(toLocalMessage));
+      void api.markConversationRead(conversationId).catch(() => {});
       if (details.conversationCreatedAt) {
         const parsed = Date.parse(details.conversationCreatedAt);
         if (!Number.isNaN(parsed)) setStartedAtMs(parsed);
       }
-    }).catch(() => { });
+    }).catch(() => {});
 
     const disconnect = api.connectRealtime((event) => {
       if (event.type === 'message.created' && event.message?.conversationId === conversationId) {
@@ -211,9 +241,9 @@ export default function ChatScreen({
         Alert.alert(
           event.mode === 'Video' ? 'Video Call Locked' : 'Audio Call Locked',
           event.error ||
-          (event.mode === 'Video'
-            ? 'Video calls unlock after 2 minutes of chatting, or upgrade to Premium to call immediately.'
-            : 'Audio calls unlock after 1 minute of chatting, or upgrade to Premium to call immediately.'),
+            (event.mode === 'Video'
+              ? 'Video calls unlock after 2 minutes of chatting, or upgrade to Premium to call immediately.'
+              : 'Audio calls unlock after 1 minute of chatting, or upgrade to Premium to call immediately.'),
           [
             { text: 'Keep Chatting', style: 'cancel' },
             { text: 'Get Premium', onPress: () => onPremium?.() },
@@ -263,6 +293,7 @@ export default function ChatScreen({
   };
 
   const send = () => {
+    if (searchingNext || strangerLeft) return;
     const value = input.trim();
     if (!value || sending) return;
     setInput('');
@@ -275,32 +306,9 @@ export default function ChatScreen({
       })
       .catch((error) => {
         setInput(value);
-        if (error instanceof api.ApiError && error.status === 403) {
-          Alert.alert('Chat Unavailable', 'Either the user has blocked you.');
-        } else if (error instanceof api.ApiError && error.status === 404) {
-          Alert.alert('Chat Ended', 'The chat has been ended. User has left the chat.');
-        } else {
-          Alert.alert('Message not sent', error instanceof Error ? error.message : 'Please try again.');
-        }
+        Alert.alert('Message not sent', error instanceof Error ? error.message : 'Please try again.');
       })
       .finally(() => setSending(false));
-  };
-
-  const sendGif = (gif: GifChoice) => {
-    setEmojiTrayOpen(false);
-    void api.sendMessage(conversationId, 'text', gif.label, { kind: 'gif', gifUrl: gif.url, title: gif.label })
-      .then((message) => {
-        setMessages((current) => (current.some((item) => item.id === message.id) ? current : [...current, toLocalMessage(message)]));
-      })
-      .catch((error) => {
-        if (error instanceof api.ApiError && error.status === 403) {
-          Alert.alert('Chat Unavailable', 'Either the user has blocked you.');
-        } else if (error instanceof api.ApiError && error.status === 404) {
-          Alert.alert('Chat Ended', 'The chat has been ended. User has left the chat.');
-        } else {
-          Alert.alert('GIF not sent', error instanceof Error ? error.message : 'Please try again.');
-        }
-      });
   };
 
   const openOneView = (message: Message) => {
@@ -339,7 +347,7 @@ export default function ChatScreen({
         return;
       }
       const result = source === 'camera'
-        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.65 })
+        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.65, allowsEditing: true })
         : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.65, allowsEditing: true });
       if (result.canceled || !result.assets[0]?.uri) return;
       const photo = await ImageManipulator.manipulateAsync(
@@ -348,11 +356,25 @@ export default function ChatScreen({
         { format: ImageManipulator.SaveFormat.JPEG, base64: true, compress: 0.65 }
       );
       if (!photo.base64) throw new Error('Photo processing failed');
-      const message = await api.sendImage(conversationId, `data:image/jpeg;base64,${photo.base64}`, oneView);
+      setPendingPhoto({ uri: photo.uri, base64: photo.base64 });
+    } catch (error) {
+      Alert.alert('Photo not sent', error instanceof Error ? error.message : 'Please try again.');
+    }
+  };
+
+  const sendPendingPhoto = async (sendOnce: boolean) => {
+    if (!pendingPhoto || sending) return;
+    const photo = pendingPhoto;
+    setPendingPhoto(null);
+    setSending(true);
+    try {
+      const message = await api.sendImage(conversationId, `data:image/jpeg;base64,${photo.base64}`, sendOnce);
       setMessages((current) => (current.some((item) => item.id === message.id) ? current : [...current, toLocalMessage(message)]));
       setOneView(false);
     } catch (error) {
       Alert.alert('Photo not sent', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -361,12 +383,6 @@ export default function ChatScreen({
     setCallRequest(null);
     onIncomingCallHandled?.();
   }, [onIncomingCallHandled]);
-
-  const addFriend = () => {
-    if (friend || friendPending || isFriend) return;
-    setFriend(true);
-    void onAddFriend?.();
-  };
 
   const requestCall = (callMode: CallMode) => {
     if (callMode === 'Voice' && !audioUnlocked) {
@@ -394,23 +410,34 @@ export default function ChatScreen({
     setCallRequest({ id: Date.now(), mode: callMode });
   };
 
-  const shareItem = (label: string, type: ChatMessage['type'] = 'text') => {
-    closeSheet();
-    void api.sendMessage(conversationId, type, label)
-      .then((message) =>
-        setMessages((current) => (current.some((item) => item.id === message.id) ? current : [...current, toLocalMessage(message)]))
-      )
-      .catch((error) => {
-        if (error instanceof api.ApiError && error.status === 403) {
-          Alert.alert('Chat Unavailable', 'Either the user has blocked you.');
-        } else if (error instanceof api.ApiError && error.status === 404) {
-          Alert.alert('Chat Ended', 'The chat has been ended. User has left the chat.');
-        }
-      });
+  const showCallOptions = () => {
+    Alert.alert('Choose a call type', 'How would you like to call?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Voice call', onPress: () => requestCall('Voice') },
+      { text: 'Video call', onPress: () => requestCall('Video') },
+    ]);
   };
 
-  const currentIcebreaker = ICEBREAKERS[icebreakerIdx % ICEBREAKERS.length];
-  const partnerFlag = partner.originFlag || partner.flag || flagForCountry(partner.originCountry || partner.country, partner.originCountryCode || partner.countryCode);
+  const confirmBlockPartner = () => {
+    Alert.alert(
+      `Block ${partner.name}?`,
+      'They will no longer be able to chat, mail, or match with you. You can unblock them anytime in Blocked Users.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Block', style: 'destructive', onPress: () => { void onBlock?.(); } },
+      ]
+    );
+  };
+
+  const shareItem = (label: string, type: ChatMessage['type'] = 'text') => {
+    closeSheet();
+    void api.sendMessage(conversationId, type, label).then((message) =>
+      setMessages((current) => (current.some((item) => item.id === message.id) ? current : [...current, toLocalMessage(message)]))
+    );
+  };
+
+  const currentCountry = partner.country?.trim() || partner.originCountry || 'Private';
+  const partnerFlag = flagForCountry(currentCountry, partner.countryCode || partner.originCountryCode);
 
   const header = (
     <View style={[styles.header, { paddingTop: insets.top + 7 }]}>
@@ -431,7 +458,7 @@ export default function ChatScreen({
               {partner.verified && <Ionicons name="checkmark-circle" size={14} color="#73DDBB" />}
             </View>
             <Text style={styles.status} numberOfLines={1}>
-              {`${partner.online ? 'Online · ' : ''}${partnerFlag} ${partner.originCountry || partner.country}`}
+              {`${partner.online ? 'Online · ' : ''}${partnerFlag} ${currentCountry}`}
             </Text>
           </View>
         </TouchableOpacity>
@@ -439,13 +466,12 @@ export default function ChatScreen({
       <View style={styles.headerActions}>
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel={audioUnlocked ? 'Start a voice call' : `Voice call unlocks in ${formatTimer(audioRemaining)}`}
-          accessibilityState={{ disabled: !audioUnlocked }}
-          onPress={() => requestCall('Voice')}
-          style={[styles.headerButton, !audioUnlocked && styles.headerButtonLocked]}
+          accessibilityLabel="Choose voice or video call"
+          onPress={showCallOptions}
+          style={[styles.headerButton, !audioUnlocked && !videoUnlocked && styles.headerButtonLocked]}
         >
-          <Ionicons name={audioUnlocked ? 'call-outline' : 'call-outline'} size={17} color={audioUnlocked ? '#FFFFFF' : 'rgba(255,255,255,0.45)'} />
-          {!audioUnlocked && (
+          <Ionicons name="call-outline" size={17} color={audioUnlocked || videoUnlocked ? '#FFFFFF' : 'rgba(255,255,255,0.45)'} />
+          {!audioUnlocked && !videoUnlocked && (
             <View style={styles.lockBadge}>
               <Ionicons name="lock-closed" size={8} color="#FFFFFF" />
             </View>
@@ -453,50 +479,24 @@ export default function ChatScreen({
         </TouchableOpacity>
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel={videoUnlocked ? 'Start a video call' : `Video call unlocks in ${formatTimer(videoRemaining)}`}
-          accessibilityState={{ disabled: !videoUnlocked }}
-          onPress={() => requestCall('Video')}
-          style={[styles.headerButton, !videoUnlocked && styles.headerButtonLocked]}
+          accessibilityLabel={`Report ${partner.name}`}
+          onPress={() => setReportOpen(true)}
+          style={styles.headerButton}
         >
-          <Ionicons name="videocam-outline" size={17} color={videoUnlocked ? '#FFFFFF' : 'rgba(255,255,255,0.45)'} />
-          {!videoUnlocked && (
-            <View style={styles.lockBadge}>
-              <Ionicons name="lock-closed" size={8} color="#FFFFFF" />
-            </View>
-          )}
+          <Ionicons name="flag-outline" size={17} color="#FFFFFF" />
         </TouchableOpacity>
-        <TouchableOpacity onPress={() => setReportOpen(true)} style={styles.headerButton}>
-          <Ionicons name="shield-outline" size={17} color="#FFFFFF" />
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={`Block ${partner.name}`}
+          onPress={confirmBlockPartner}
+          style={styles.headerButton}
+        >
+          <Ionicons name="ban-outline" size={17} color={palette.danger} />
         </TouchableOpacity>
         <TouchableOpacity onPress={onEnd} style={styles.endMini}>
           <Ionicons name="call" size={17} color="#FFFFFF" />
         </TouchableOpacity>
       </View>
-    </View>
-  );
-
-  const actionStrip = (
-    <View style={styles.actionStrip}>
-      <TouchableOpacity onPress={addFriend} style={styles.action}>
-        <Ionicons
-          name={friend || friendPending || isFriend ? 'checkmark-circle' : 'person-add'}
-          size={18}
-          color={friend || friendPending || isFriend ? palette.mint : palette.coral}
-        />
-        <Text style={styles.actionLabel}>{isFriend ? 'Friend' : friend || friendPending ? 'Pending' : 'Add'}</Text>
-      </TouchableOpacity>
-      <TouchableOpacity onPress={() => setProfileOpen(true)} style={styles.action}>
-        <Ionicons name="mail-outline" size={18} color={palette.violet} />
-        <Text style={styles.actionLabel}>Profile / Mail</Text>
-      </TouchableOpacity>
-      <TouchableOpacity onPress={() => setSheet('icebreaker')} style={styles.action}>
-        <Ionicons name="sparkles" size={18} color={palette.gold} />
-        <Text style={styles.actionLabel}>Prompt</Text>
-      </TouchableOpacity>
-      <TouchableOpacity onPress={() => setReportOpen(true)} style={styles.action}>
-        <Ionicons name="flag-outline" size={18} color={palette.danger} />
-        <Text style={styles.actionLabel}>Report</Text>
-      </TouchableOpacity>
     </View>
   );
 
@@ -508,15 +508,15 @@ export default function ChatScreen({
 
       {mode === 'Text' ? (
         <>
-          <View style={styles.matchBanner}>
-            <Ionicons name="flower-outline" size={14} color={palette.coral} />
-            <Text style={styles.matchText}>
-              Connected for <Text style={{ fontWeight: '900' }}>{topic}</Text>
-            </Text>
-          </View>
+          {!randomMatch && !searchingNext && !strangerLeft && (
+            <View style={styles.matchBanner}>
+              <Ionicons name="flower-outline" size={14} color={palette.coral} />
+              <Text style={styles.matchText}>Connected for <Text style={{ fontWeight: '900' }}>{topic}</Text></Text>
+            </View>
+          )}
 
           {/* Call Unlock Progress Banner (Free accounts only; hidden for active Premium) */}
-          {!premium && (!audioUnlocked || !videoUnlocked) && (
+          {!searchingNext && !strangerLeft && !premium && (!audioUnlocked || !videoUnlocked) && (
             <TouchableOpacity activeOpacity={0.85} onPress={onPremium} style={styles.callTimerBar}>
               <Ionicons name="time-outline" size={14} color={palette.violet} />
               <Text style={styles.callTimerText}>
@@ -527,30 +527,40 @@ export default function ChatScreen({
             </TouchableOpacity>
           )}
 
-          {actionStrip}
 
-          <ScrollView
-            ref={scrollRef}
-            style={styles.messages}
-            contentContainerStyle={styles.messagesContent}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="interactive"
-            onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
-            showsVerticalScrollIndicator={false}
-          >
-            <Text style={styles.today}>TODAY</Text>
-            <View style={styles.questionCard}>
-              <View style={styles.questionIcon}><Text>{currentIcebreaker.emoji}</Text></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.questionLabel}>ICEBREAKER</Text>
-                <Text style={styles.question}>{currentIcebreaker.text}</Text>
-              </View>
-              <TouchableOpacity onPress={() => setIcebreakerIdx((i) => i + 1)}>
-                <Ionicons name="refresh" size={18} color={palette.violet} />
-              </TouchableOpacity>
+          {searchingNext ? (
+            <View style={[styles.messages, styles.searchingMessages]}>
+              <BloomingMatchOverlay
+                visible
+                mode={matchingMode}
+                preference={matchPreference}
+                onFindMatch={onFindNextMatch}
+                onCancel={onCancelNextSearch}
+                onMatch={onNextMatchFound}
+              />
             </View>
-
-            {messages.map((message) => (
+          ) : strangerLeft ? (
+            <View style={[styles.messages, styles.leftNoticeWrap]}>
+              <View style={styles.leftNotice}>
+                <Ionicons name="person-remove-outline" size={27} color={palette.coral} />
+                <Text style={styles.leftNoticeTitle}>The stranger has left the chat</Text>
+                <TouchableOpacity onPress={onStartChat} style={styles.startChatButton}>
+                  <Text style={styles.startChatText}>Start the chat</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : (
+            <ScrollView
+              ref={scrollRef}
+              style={styles.messages}
+              contentContainerStyle={styles.messagesContent}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="interactive"
+              onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={styles.today}>TODAY</Text>
+              {messages.map((message) => (
               <TouchableOpacity
                 disabled={!message.oneView || message.mine || Boolean(message.viewedAt)}
                 onPress={() => openOneView(message)}
@@ -561,13 +571,9 @@ export default function ChatScreen({
                 {message.mine ? (
                   <LinearGradient colors={['#B64664', '#7D1534']} style={[styles.bubble, styles.mineBubble]}>
                     {message.type === 'image' && !message.oneView && <PhotoPreview conversationId={conversationId} messageId={message.id} />}
-                    {message.gifUrl ? (
-                      <Image source={{ uri: message.gifUrl }} style={styles.gifBubble} resizeMode="cover" />
-                    ) : (
-                      (message.oneView || message.type !== 'image') && <Text style={styles.mineText}>
-                        {message.oneView ? (message.viewedAt ? 'One View opened' : 'One View photo sent') : message.text}
-                      </Text>
-                    )}
+                    {(message.oneView || message.type !== 'image') && <Text style={styles.mineText}>
+                      {message.oneView ? (message.viewedAt ? 'One View opened' : 'One View photo sent') : message.text}
+                    </Text>}
                     <View style={styles.meta}>
                       <Text style={styles.mineTime}>{message.time}</Text>
                       <Ionicons name="checkmark-done" size={13} color="rgba(255,255,255,0.75)" />
@@ -576,31 +582,28 @@ export default function ChatScreen({
                 ) : (
                   <View style={[styles.bubble, styles.theirBubble]}>
                     {message.type === 'image' && !message.oneView && <PhotoPreview conversationId={conversationId} messageId={message.id} />}
-                    {message.gifUrl ? (
-                      <Image source={{ uri: message.gifUrl }} style={styles.gifBubble} resizeMode="cover" />
-                    ) : (
-                      (message.oneView || message.type !== 'image') && <Text style={styles.theirText}>
-                        {message.oneView ? (message.viewedAt ? 'One View opened' : 'Tap to view once') : message.text}
-                      </Text>
-                    )}
+                    {(message.oneView || message.type !== 'image') && <Text style={styles.theirText}>
+                      {message.oneView ? (message.viewedAt ? 'One View opened' : 'Tap to view once') : message.text}
+                    </Text>}
                     <Text style={styles.theirTime}>{message.time}</Text>
                   </View>
                 )}
               </TouchableOpacity>
-            ))}
+              ))}
 
-            {partnerTyping && (
+              {partnerTyping && (
               <View style={[styles.messageRow, styles.theirRow]}>
                 <PersonAvatar avatar={partner.avatar} gender={partner.gender} style={styles.tinyAvatar} />
                 <View style={styles.typing}>
                   <Text style={styles.typingText}>{partner.name} is typing…</Text>
                 </View>
               </View>
-            )}
-          </ScrollView>
+              )}
+            </ScrollView>
+          )}
 
           <View style={styles.nextBar}>
-            <TouchableOpacity onPress={onNext} style={styles.nextButton}>
+            <TouchableOpacity disabled={searchingNext} onPress={onNext} style={[styles.nextButton, searchingNext && { opacity: 0.5 }]}>
               <Ionicons name="shuffle" size={16} color={palette.coral} />
               <Text style={styles.nextText}>Next person</Text>
             </TouchableOpacity>
@@ -609,14 +612,15 @@ export default function ChatScreen({
             </Text>
           </View>
 
-          <View style={[styles.composer, { paddingBottom: keyboard.visible || emojiTrayOpen ? 8 : Math.max(insets.bottom, 9) }]}>
-            <TouchableOpacity onPress={() => { setEmojiTrayOpen(false); setSheet('media'); }} style={styles.add}>
+          <View style={[styles.composer, { paddingBottom: keyboard.visible ? 8 : Math.max(insets.bottom, 9) }]}>
+            <TouchableOpacity disabled={searchingNext || strangerLeft} onPress={() => setSheet('media')} style={styles.add}>
               <Ionicons name="add" size={24} color={palette.coral} />
             </TouchableOpacity>
             <TouchableOpacity
               accessibilityRole="button"
               accessibilityLabel="Open icebreakers"
-              onPress={() => { Keyboard.dismiss(); setEmojiTrayOpen(false); setSheet('icebreaker'); }}
+              disabled={searchingNext || strangerLeft}
+              onPress={() => setSheet('icebreaker')}
               style={styles.composerIcon}
             >
               <Ionicons name="bulb-outline" size={20} color={palette.gold} />
@@ -625,6 +629,7 @@ export default function ChatScreen({
               accessibilityRole="switch"
               accessibilityState={{ checked: oneView }}
               accessibilityLabel="One View"
+              disabled={searchingNext || strangerLeft}
               onPress={() => setOneView(!oneView)}
               style={{ padding: 5 }}
             >
@@ -633,45 +638,20 @@ export default function ChatScreen({
             <View style={styles.inputWrap}>
               <TextInput
                 value={input}
-                onFocus={() => setEmojiTrayOpen(false)}
                 onChangeText={handleInputChange}
-                placeholder={oneView ? 'One View message...' : `Message ${partner.name}...`}
+                editable={!searchingNext && !strangerLeft}
+                placeholder={searchingNext ? 'Searching for your next chat…' : strangerLeft ? 'Chat ended' : oneView ? 'One View message...' : `Message ${partner.name}...`}
                 placeholderTextColor={palette.inkMuted}
                 style={styles.input}
                 onSubmitEditing={send}
                 returnKeyType="send"
               />
-              <TouchableOpacity
-                accessibilityRole="button"
-                accessibilityLabel={emojiTrayOpen ? 'Close emojis and GIFs' : 'Open emojis and GIFs'}
-                onPress={() => {
-                  if (!emojiTrayOpen) Keyboard.dismiss();
-                  setEmojiTrayOpen((prev) => !prev);
-                }}
-                style={{ paddingLeft: 6, paddingVertical: 4 }}
-              >
-                <Ionicons name={emojiTrayOpen ? 'keypad-outline' : 'happy-outline'} size={20} color={emojiTrayOpen ? palette.coral : palette.inkMuted} />
-              </TouchableOpacity>
+              <Ionicons name="happy-outline" size={20} color={palette.inkMuted} />
             </View>
-            <TouchableOpacity disabled={sending} onPress={send} style={[styles.send, sending && { opacity: 0.5 }]}>
+            <TouchableOpacity disabled={sending || searchingNext || strangerLeft} onPress={send} style={[styles.send, (sending || searchingNext || strangerLeft) && { opacity: 0.5 }]}>
               <Ionicons name="send" size={18} color="#FFFFFF" />
             </TouchableOpacity>
           </View>
-
-          {emojiTrayOpen && (
-            <View style={{ paddingBottom: Math.max(insets.bottom, 4), backgroundColor: '#FFFFFF' }}>
-              <EmojiGifTray
-                compact={keyboard.visible}
-                onSelectEmoji={(emoji) => {
-                  setInput((prev) => `${prev}${emoji}`);
-                  api.sendRealtime({ type: 'typing.start', conversationId, targetUserId: partner.id });
-                }}
-                onBackspace={() => setInput((prev) => Array.from(prev).slice(0, -1).join(''))}
-                onSelectGif={sendGif}
-                onClose={() => setEmojiTrayOpen(false)}
-              />
-            </View>
-          )}
         </>
       ) : (
         <>
@@ -717,7 +697,6 @@ export default function ChatScreen({
               <Text style={styles.callTopText}>Private call</Text>
             </View>
           </View>
-          {actionStrip}
           <View style={[styles.callControls, { paddingBottom: insets.bottom + 14 }]}>
             <TouchableOpacity onPress={() => setSpeakerOn(!speakerOn)} style={[styles.callControl, !speakerOn && styles.offControl]}>
               <Ionicons name={speakerOn ? 'volume-high' : 'volume-medium-outline'} size={22} color="#FFFFFF" />
@@ -744,38 +723,11 @@ export default function ChatScreen({
         </>
       )}
 
-      <Modal visible={sheet !== null} transparent animationType="slide" onRequestClose={closeSheet}>
+      <Modal visible={sheet === 'media'} transparent animationType="slide" onRequestClose={closeSheet}>
         <View style={styles.modal}>
           <TouchableOpacity style={{ flex: 1 }} onPress={closeSheet} />
           <View style={[styles.sheet, { paddingBottom: insets.bottom + 18 }]}>
             <View style={styles.handle} />
-            {sheet === 'icebreaker' && (
-              <>
-                <SheetHead title="Try an icebreaker" subtitle="Send a fun question to spark the chat" onClose={closeSheet} />
-                <View style={styles.bigQuestion}>
-                  <Text style={styles.bigQuestionEmoji}>{currentIcebreaker.emoji}</Text>
-                  <Text style={styles.bigQuestionText}>{currentIcebreaker.text}</Text>
-                </View>
-                <View style={{ flexDirection: 'row', gap: 9 }}>
-                  <TouchableOpacity
-                    onPress={() => setIcebreakerIdx((i) => i + 1)}
-                    style={styles.shuffleBtn}
-                  >
-                    <Ionicons name="refresh" size={18} color={palette.violet} />
-                    <Text style={styles.shuffleBtnText}>Another</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={{ flex: 1 }}
-                    onPress={() => shareItem(`${currentIcebreaker.emoji} ${currentIcebreaker.text}`)}
-                  >
-                    <LinearGradient colors={['#8E1838', '#5B1028']} style={styles.sheetButton}>
-                      <Ionicons name="send" size={17} color="#FFFFFF" />
-                      <Text style={styles.sheetButtonText}>Send this question</Text>
-                    </LinearGradient>
-                  </TouchableOpacity>
-                </View>
-              </>
-            )}
             {sheet === 'media' && (
               <>
                 <SheetHead title="Share in chat" subtitle={oneView ? 'One View is ON for this photo' : 'Shared privately in this chat'} onClose={closeSheet} />
@@ -810,6 +762,53 @@ export default function ChatScreen({
         </View>
       </Modal>
 
+      <Modal visible={sheet === 'icebreaker'} animationType="slide" onRequestClose={closeSheet}>
+        <View style={[styles.icebreakerScreen, { paddingTop: insets.top + 14, paddingBottom: insets.bottom + 10 }]}>
+          <SheetHead title="Icebreakers" subtitle="Tap a question to send it in the chat" onClose={closeSheet} />
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => setIcebreakerOptions((current) => [...current].sort(() => Math.random() - 0.5))}
+            style={styles.shuffleAll}
+          >
+            <Ionicons name="shuffle" size={17} color={palette.violet} />
+            <Text style={styles.shuffleBtnText}>Shuffle questions</Text>
+          </TouchableOpacity>
+          <ScrollView style={styles.icebreakerList} contentContainerStyle={styles.icebreakerListContent}>
+            {icebreakerOptions.map((item, index) => (
+              <TouchableOpacity
+                key={`${item.text}-${index}`}
+                accessibilityRole="button"
+                onPress={() => shareItem(`${item.emoji} ${item.text}`)}
+                style={styles.icebreakerOption}
+              >
+                <Text style={styles.icebreakerEmoji}>{item.emoji}</Text>
+                <Text style={styles.icebreakerOptionText}>{item.text}</Text>
+                <Ionicons name="send" size={15} color={palette.violet} />
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </View>
+      </Modal>
+
+      <Modal visible={pendingPhoto !== null} transparent animationType="fade" onRequestClose={() => setPendingPhoto(null)}>
+        <View style={styles.photoPreviewShade}>
+          <View style={styles.photoPreviewCard}>
+            <SheetHead title="Send photo" subtitle="Choose how this photo appears in chat" onClose={() => setPendingPhoto(null)} />
+            {pendingPhoto && <Image source={{ uri: pendingPhoto.uri }} resizeMode="contain" style={styles.pendingPhotoPreview} />}
+            <View style={styles.photoPreviewActions}>
+              <TouchableOpacity disabled={sending} onPress={() => { void sendPendingPhoto(false); }} style={styles.photoDoneButton}>
+                <Ionicons name="checkmark" size={18} color="#FFFFFF" />
+                <Text style={styles.sheetButtonText}>Done</Text>
+              </TouchableOpacity>
+              <TouchableOpacity disabled={sending} onPress={() => { void sendPendingPhoto(true); }} style={styles.photoOneViewButton}>
+                <Ionicons name="eye-outline" size={18} color="#FFFFFF" />
+                <Text style={styles.sheetButtonText}>One View</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       <Modal visible={oneViewContent !== null} transparent animationType="fade" onRequestClose={() => setOneViewContent(null)}>
         <View style={styles.oneViewShade}>
           <Text style={styles.oneViewTitle}>One View · Protected</Text>
@@ -830,11 +829,11 @@ export default function ChatScreen({
         premium={premium}
         conversationId={conversationId}
         isFriend={isFriend}
-        friendPending={friend || friendPending}
+        friendPending={friendPending}
         audioUnlocked={audioUnlocked}
         videoUnlocked={videoUnlocked}
         onClose={() => setProfileOpen(false)}
-        onAddFriend={addFriend}
+        onAddFriend={() => onAddFriend?.()}
         onStartCall={(callMode) => {
           setProfileOpen(false);
           requestCall(callMode);
@@ -842,17 +841,6 @@ export default function ChatScreen({
         onBlock={onBlock}
         onUpgradePremium={onPremium}
         onCoinsSent={onCoinsSent}
-      />
-
-      <ReportModal
-        visible={reportOpen}
-        reportedId={partner.id}
-        reportedName={partner.name}
-        conversationId={conversationId}
-        onClose={() => setReportOpen(false)}
-        onSubmitted={(blocked) => {
-          if (blocked) void onBlock?.();
-        }}
       />
 
       <CallOverlay
@@ -864,6 +852,18 @@ export default function ChatScreen({
         request={callRequest}
         incoming={incomingCall ?? null}
         onClose={closeCall}
+        onReport={() => setReportOpen(true)}
+        onBlock={confirmBlockPartner}
+      />
+      <ReportModal
+        visible={reportOpen}
+        reportedId={partner.id}
+        reportedName={partner.name}
+        conversationId={conversationId}
+        onClose={() => setReportOpen(false)}
+        onSubmitted={(alsoBlocked) => {
+          if (alsoBlocked) void onBlock?.();
+        }}
       />
     </View>
   );
@@ -873,7 +873,7 @@ function PhotoPreview({ conversationId, messageId }: { conversationId: string; m
   const [image, setImage] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    void api.getImage(conversationId, messageId).then((uri) => { if (active) setImage(uri); }).catch(() => { });
+    void api.getImage(conversationId, messageId).then((uri) => { if (active) setImage(uri); }).catch(() => {});
     return () => { active = false; };
   }, [conversationId, messageId]);
   return image ? (
@@ -908,6 +908,12 @@ const styles = StyleSheet.create({
   oneViewClose: { backgroundColor: palette.coral, paddingHorizontal: 20, paddingVertical: 13, borderRadius: 18, marginTop: 22 },
   oneViewCloseText: { color: '#FFFFFF', fontWeight: '800' },
   screen: { flex: 1, backgroundColor: palette.canvas },
+  searchingMessages: { position: 'relative', overflow: 'hidden', backgroundColor: palette.canvas },
+  leftNoticeWrap: { alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: palette.canvas },
+  leftNotice: { width: '100%', maxWidth: 330, alignItems: 'center', gap: 14, padding: 16 },
+  leftNoticeTitle: { color: palette.ink, fontSize: 16, fontWeight: '900', textAlign: 'center' },
+  startChatButton: { minHeight: 42, paddingHorizontal: 24, borderRadius: 22, backgroundColor: palette.coral, alignItems: 'center', justifyContent: 'center' },
+  startChatText: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
   top: { backgroundColor: palette.night },
   header: { minHeight: 74, paddingHorizontal: 10, paddingBottom: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
   headerLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
@@ -927,16 +933,11 @@ const styles = StyleSheet.create({
   matchText: { color: '#8D5963', fontSize: 10 },
   callTimerBar: { minHeight: 30, backgroundColor: palette.violetSoft, borderBottomWidth: 1, borderBottomColor: palette.line, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 12 },
   callTimerText: { color: palette.violet, fontSize: 9.5, fontWeight: '900' },
-  actionStrip: { minHeight: 54, flexDirection: 'row', backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: palette.line },
   action: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
   actionLabel: { color: palette.inkSoft, fontSize: 8.5, fontWeight: '800' },
   messages: { flex: 1 },
   messagesContent: { paddingHorizontal: 14, paddingVertical: 15 },
   today: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '900', letterSpacing: 1, alignSelf: 'center', marginBottom: 11 },
-  questionCard: { flexDirection: 'row', gap: 9, alignItems: 'center', backgroundColor: palette.violetSoft, borderRadius: 18, padding: 11, marginBottom: 13 },
-  questionIcon: { width: 34, height: 34, borderRadius: 12, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
-  questionLabel: { color: palette.violet, fontSize: 7.5, fontWeight: '900', letterSpacing: 0.8 },
-  question: { color: '#4E4560', fontSize: 10.5, fontWeight: '800', marginTop: 2 },
   messageRow: { maxWidth: '87%', marginVertical: 5, flexDirection: 'row', alignItems: 'flex-end', gap: 5 },
   mineRow: { alignSelf: 'flex-end' },
   theirRow: { alignSelf: 'flex-start' },
@@ -944,7 +945,6 @@ const styles = StyleSheet.create({
   bubble: { paddingHorizontal: 13, paddingVertical: 9, borderRadius: 18 },
   mineBubble: { borderBottomRightRadius: 5 },
   theirBubble: { borderBottomLeftRadius: 5, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line },
-  gifBubble: { width: 196, height: 136, borderRadius: 12, marginBottom: 4 },
   mineText: { color: '#FFFFFF', fontSize: 13.5, lineHeight: 19 },
   theirText: { color: palette.ink, fontSize: 13.5, lineHeight: 19 },
   meta: { flexDirection: 'row', justifyContent: 'flex-end', gap: 3, alignItems: 'center', marginTop: 3 },
@@ -958,7 +958,7 @@ const styles = StyleSheet.create({
   privateText: { color: palette.inkMuted, fontSize: 8.5 },
   composer: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 11, paddingTop: 8, backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: palette.line },
   add: { width: 39, height: 39, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.coralSoft },
-  composerIcon: { width: 34, height: 39, alignItems: 'center', justifyContent: 'center' },
+  composerIcon: { width: 28, height: 36, alignItems: 'center', justifyContent: 'center' },
   inputWrap: { flex: 1, height: 42, borderRadius: 21, backgroundColor: palette.surfaceAlt, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 13 },
   input: { flex: 1, height: '100%', color: palette.ink, fontSize: 12.5 },
   send: { width: 42, height: 42, borderRadius: 21, backgroundColor: palette.coral, alignItems: 'center', justifyContent: 'center' },
@@ -991,15 +991,23 @@ const styles = StyleSheet.create({
   modal: { flex: 1, backgroundColor: 'rgba(17,10,22,0.5)' },
   sheet: { backgroundColor: palette.canvas, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 18, paddingTop: 9 },
   handle: { width: 37, height: 4, borderRadius: 2, backgroundColor: '#D8CFDA', alignSelf: 'center', marginBottom: 14 },
+  icebreakerScreen: { flex: 1, backgroundColor: palette.canvas, paddingHorizontal: 18 },
+  shuffleAll: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, alignSelf: 'flex-start', paddingHorizontal: 13, paddingVertical: 9, borderRadius: 18, backgroundColor: palette.violetSoft, marginBottom: 12 },
+  icebreakerList: { flex: 1 },
+  icebreakerListContent: { gap: 9, paddingBottom: 18 },
+  icebreakerOption: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 17, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line },
+  icebreakerEmoji: { fontSize: 22 },
+  icebreakerOptionText: { flex: 1, color: palette.ink, fontSize: 12.5, fontWeight: '700', lineHeight: 17 },
+  photoPreviewShade: { flex: 1, backgroundColor: 'rgba(17,10,22,0.82)', justifyContent: 'center', padding: 20 },
+  photoPreviewCard: { backgroundColor: palette.canvas, borderRadius: 24, padding: 16 },
+  pendingPhotoPreview: { width: '100%', height: 330, marginBottom: 14, borderRadius: 16, backgroundColor: '#170D19' },
+  photoPreviewActions: { flexDirection: 'row', gap: 10 },
+  photoDoneButton: { flex: 1, height: 48, borderRadius: 24, backgroundColor: palette.coral, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  photoOneViewButton: { flex: 1, height: 48, borderRadius: 24, backgroundColor: palette.violet, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   sheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 15 },
   sheetTitle: { color: palette.ink, fontSize: 19, fontWeight: '900' },
   sheetSub: { color: palette.inkMuted, fontSize: 9.5, marginTop: 2 },
-  bigQuestion: { backgroundColor: palette.violetSoft, borderRadius: 20, padding: 17, alignItems: 'center', marginBottom: 13 },
-  bigQuestionEmoji: { fontSize: 29 },
-  bigQuestionText: { color: '#4E4560', fontSize: 14, fontWeight: '800', textAlign: 'center', lineHeight: 20, marginTop: 8 },
-  shuffleBtn: { height: 49, paddingHorizontal: 15, borderRadius: 24, backgroundColor: palette.violetSoft, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 },
   shuffleBtnText: { color: palette.violet, fontSize: 11, fontWeight: '900' },
-  sheetButton: { height: 49, borderRadius: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
   sheetButtonText: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '900' },
   mediaRow: { flexDirection: 'row', justifyContent: 'space-around', paddingBottom: 8 },
   mediaItem: { alignItems: 'center' },

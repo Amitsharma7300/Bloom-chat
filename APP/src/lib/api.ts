@@ -86,9 +86,6 @@ export async function updatePreferences(preferences: { theme?: 'light' | 'dark';
 export async function updateProfile(profile: {
   name?: string;
   gender?: 'Man' | 'Woman' | 'Other';
-  age?: number;
-  ageConfirmed?: boolean;
-  avatar?: string;
   about?: string;
   interests?: string[];
   city?: string;

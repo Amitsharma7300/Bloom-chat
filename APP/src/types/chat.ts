@@ -56,7 +56,6 @@ export interface SessionUser extends Partner {
   theme: 'light' | 'dark';
   fontScale: number;
   area?: string;
-  ageConfirmed?: boolean;
 }
 
 export interface CallUnlocks {

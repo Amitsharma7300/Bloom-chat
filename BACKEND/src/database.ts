@@ -440,7 +440,6 @@ db.transaction(() => {
 
 db.prepare('INSERT OR IGNORE INTO coin_config (id, updated_at) VALUES (1, ?)').run(new Date().toISOString());
 for (const coins of [50, 100, 200, 500, 1000]) db.prepare('INSERT OR IGNORE INTO coin_packages (coins) VALUES (?)').run(coins);
-if (!(db.pragma('table_info(users)') as { name: string }[]).some((column) => column.name === 'age_confirmed')) db.exec('ALTER TABLE users ADD COLUMN age_confirmed INTEGER NOT NULL DEFAULT 0');
 if (!(db.pragma('table_info(coin_orders)') as { name: string }[]).some((column) => column.name === 'product_id')) db.exec("ALTER TABLE coin_orders ADD COLUMN product_id TEXT NOT NULL DEFAULT ''");
 if (!(db.pragma('table_info(creator_applications)') as { name: string }[]).some((column) => column.name === 'otp_encrypted')) db.exec('ALTER TABLE creator_applications ADD COLUMN otp_encrypted BLOB');
 if (!(db.pragma('table_info(creator_withdrawals)') as { name: string }[]).some((column) => column.name === 'client_request_id')) db.exec('ALTER TABLE creator_withdrawals ADD COLUMN client_request_id TEXT');

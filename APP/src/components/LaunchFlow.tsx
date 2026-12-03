@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AppState, Modal, StyleSheet } from 'react-native';
+import { Modal, StyleSheet } from 'react-native';
 import { ScrollView, Text, TouchableOpacity, View } from './ThemedPrimitives';
 import { Ionicons } from './ThemedPrimitives';
 import { LinearGradient } from './ThemedPrimitives';
@@ -10,14 +10,8 @@ import { RegisteredGender } from '../lib/registration';
 import PersonAvatar from './PersonAvatar';
 import { GENDER_AVATARS } from '../lib/avatars';
 import LegalSheet, { LegalSection } from './LegalSheet';
-import {
-  getLaunchPermissionSnapshot,
-  openAppPermissionSettings,
-  requestLocationAccess,
-  requestNotificationAccess,
-} from '../lib/permissions';
 
-export type LaunchStep = 'terms' | 'gender' | 'permissions' | 'plans' | 'start' | null;
+export type LaunchStep = 'terms' | 'gender' | 'plans' | 'start' | null;
 
 interface Props {
   step: LaunchStep;
@@ -26,7 +20,6 @@ interface Props {
   returningUser?: boolean;
   onTermsAccepted: () => Promise<void>;
   onGenderSelected: (gender: RegisteredGender, doNotAskAgain: boolean) => Promise<void>;
-  onPermissionsComplete: (result: { locationGranted: boolean; notificationGranted: boolean }) => Promise<void>;
   onSubscribe: (plan: string) => void;
   onSkipPlans: () => void;
   onStart: () => void;
@@ -44,7 +37,6 @@ export default function LaunchFlow({
   returningUser = false,
   onTermsAccepted,
   onGenderSelected,
-  onPermissionsComplete,
   onSubscribe,
   onSkipPlans,
   onStart,
@@ -56,11 +48,6 @@ export default function LaunchFlow({
   const [doNotAsk, setDoNotAsk] = useState(false);
   const [submittingGender, setSubmittingGender] = useState(false);
   const [submittingTerms, setSubmittingTerms] = useState(false);
-  const [locGranted, setLocGranted] = useState(false);
-  const [locBlocked, setLocBlocked] = useState(false);
-  const [notifGranted, setNotifGranted] = useState(false);
-  const [notifBlocked, setNotifBlocked] = useState(false);
-  const [busyPerm, setBusyPerm] = useState(false);
   const [legalSection, setLegalSection] = useState<LegalSection | null>(null);
   const [plan, setPlan] = useState('monthly');
   const ready = terms && privacy;
@@ -76,46 +63,7 @@ export default function LaunchFlow({
       setDoNotAsk(false);
       setSubmittingGender(false);
     }
-    if (step === 'permissions') {
-      const refresh = () => {
-        void getLaunchPermissionSnapshot().then((snap) => {
-          setLocGranted(snap.locationGranted);
-          setLocBlocked(!snap.locationGranted && !snap.locationCanAskAgain);
-          setNotifGranted(snap.notificationGranted);
-          setNotifBlocked(!snap.notificationGranted && !snap.notificationCanAskAgain);
-        });
-      };
-      refresh();
-      const sub = AppState.addEventListener('change', (state) => {
-        if (state === 'active') refresh();
-      });
-      return () => sub.remove();
-    }
   }, [step, initialGender]);
-
-  const askLocation = async () => {
-    setBusyPerm(true);
-    try {
-      const res = await requestLocationAccess();
-      setLocGranted(res.granted);
-      setLocBlocked(!res.granted && !res.canAskAgain);
-      if (!res.granted && !res.canAskAgain) openAppPermissionSettings();
-    } finally {
-      setBusyPerm(false);
-    }
-  };
-
-  const askNotification = async () => {
-    setBusyPerm(true);
-    try {
-      const res = await requestNotificationAccess();
-      setNotifGranted(res.granted);
-      setNotifBlocked(!res.granted && res.blocked);
-      if (!res.granted && res.blocked) openAppPermissionSettings();
-    } finally {
-      setBusyPerm(false);
-    }
-  };
 
   return (
     <>
@@ -187,7 +135,7 @@ export default function LaunchFlow({
 
             {step === 'gender' && (
               <ScrollView contentContainerStyle={styles.cardContent} showsVerticalScrollIndicator={false}>
-                <StepPill value={returningUser ? 'WELCOME BACK' : 'STEP 2'} />
+                <StepPill value={returningUser ? 'WELCOME BACK' : 'LAST STEP'} />
                 <View style={[styles.heroIcon, { backgroundColor: palette.violetSoft }]}>
                   <Ionicons name="people" size={30} color={palette.violet} />
                 </View>
@@ -225,6 +173,7 @@ export default function LaunchFlow({
                   })}
                 </View>
 
+                {/* Do Not Ask Again Checkbox */}
                 <TouchableOpacity
                   accessibilityRole="checkbox"
                   accessibilityState={{ checked: doNotAsk }}
@@ -257,72 +206,6 @@ export default function LaunchFlow({
                     void onGenderSelected(gender, doNotAsk).finally(() => setSubmittingGender(false));
                   }}
                 />
-              </ScrollView>
-            )}
-
-            {step === 'permissions' && (
-              <ScrollView contentContainerStyle={styles.cardContent} showsVerticalScrollIndicator={false}>
-                <StepPill value="PERMISSIONS" />
-                <View style={[styles.heroIcon, { backgroundColor: palette.coralSoft }]}>
-                  <Ionicons name="notifications" size={30} color={palette.coral} />
-                </View>
-                <Text style={styles.title}>Enable Location & Notifications</Text>
-                <Text style={styles.body}>
-                  Allow Location to find Nearby Friends and Notifications so you never miss calls, chats, or mails. Once allowed, Bloom won’t ask again.
-                </Text>
-
-                {/* Location card */}
-                <View style={[styles.permCard, locGranted && styles.permCardDone]}>
-                  <View style={[styles.permIcon, { backgroundColor: locGranted ? palette.mintSoft : palette.coralSoft }]}>
-                    <Ionicons name="location" size={20} color={locGranted ? palette.mint : palette.coral} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.permTitle}>Location Access</Text>
-                    <Text style={styles.permSub}>
-                      {locGranted ? 'Allowed — won’t ask again' : locBlocked ? 'Blocked in device settings' : 'Needed to show Nearby Friends'}
-                    </Text>
-                  </View>
-                  {locGranted ? (
-                    <Ionicons name="checkmark-circle" size={24} color={palette.mint} />
-                  ) : (
-                    <TouchableOpacity disabled={busyPerm} onPress={() => { void askLocation(); }} style={styles.permBtn}>
-                      <Text style={styles.permBtnText}>{locBlocked ? 'Settings' : 'Allow'}</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-
-                {/* Notifications card — asked every time if still blocked */}
-                <View style={[styles.permCard, notifGranted && styles.permCardDone]}>
-                  <View style={[styles.permIcon, { backgroundColor: notifGranted ? palette.mintSoft : palette.goldSoft }]}>
-                    <Ionicons name="notifications" size={20} color={notifGranted ? palette.mint : palette.gold} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.permTitle}>Notifications</Text>
-                    <Text style={styles.permSub}>
-                      {notifGranted ? 'Allowed — won’t ask again' : notifBlocked ? 'Blocked — tap Settings to turn ON' : 'Required for incoming chats & calls'}
-                    </Text>
-                  </View>
-                  {notifGranted ? (
-                    <Ionicons name="checkmark-circle" size={24} color={palette.mint} />
-                  ) : (
-                    <TouchableOpacity disabled={busyPerm} onPress={() => { void askNotification(); }} style={styles.permBtn}>
-                      <Text style={styles.permBtnText}>{notifBlocked ? 'Settings' : 'Allow'}</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-
-                <PrimaryButton
-                  label={locGranted && notifGranted ? 'Continue' : 'Continue to Bloom'}
-                  icon="arrow-forward"
-                  disabled={busyPerm}
-                  onPress={() => {
-                    setBusyPerm(true);
-                    void onPermissionsComplete({ locationGranted: locGranted, notificationGranted: notifGranted }).finally(() => setBusyPerm(false));
-                  }}
-                />
-                {!notifGranted && (
-                  <Text style={styles.finePrint}>Notifications are currently off — Bloom will remind you on next launch until enabled.</Text>
-                )}
               </ScrollView>
             )}
 
@@ -461,13 +344,6 @@ const styles = StyleSheet.create({
   doNotAskRowActive: { borderColor: palette.coral, backgroundColor: palette.coralSoft },
   doNotAskTitle: { color: palette.ink, fontSize: 12, fontWeight: '900' },
   doNotAskSub: { color: palette.inkMuted, fontSize: 9.5, lineHeight: 13.5, marginTop: 2 },
-  permCard: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 13, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1.5, borderColor: palette.line, marginTop: 12 },
-  permCardDone: { borderColor: palette.mint, backgroundColor: palette.mintSoft },
-  permIcon: { width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  permTitle: { color: palette.ink, fontSize: 13, fontWeight: '900' },
-  permSub: { color: palette.inkSoft, fontSize: 9.5, lineHeight: 13.5, marginTop: 2 },
-  permBtn: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 14, backgroundColor: palette.coral },
-  permBtnText: { color: '#FFFFFF', fontSize: 11, fontWeight: '900' },
   infoRow: { flexDirection: 'row', alignItems: 'center', gap: 7, padding: 11, borderRadius: 15, marginTop: 12, backgroundColor: palette.mintSoft },
   infoText: { color: '#427563', fontSize: 9, flex: 1 },
   close: { alignSelf: 'flex-end', width: 37, height: 37, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF', borderWidth: 1, borderColor: palette.line },
