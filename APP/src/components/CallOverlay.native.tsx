@@ -1,3 +1,4 @@
+import { callAccess } from '../lib/callAccess';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Animated, Dimensions, Modal, NativeModules, PanResponder, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -34,7 +35,7 @@ try {
 }
 
 type CallPhase = 'idle' | 'incoming' | 'outgoing' | 'connecting' | 'connected';
-type Signal = { type: string; conversationId: string; fromUserId: string; payload?: Record<string, any> };
+type Signal = { callId?: string; action?: string; error?: string; type: string; conversationId: string; fromUserId: string; payload?: Record<string, any> };
 type PipCorner = 'topRight' | 'topLeft' | 'bottomRight' | 'bottomLeft';
 
 const PIP_WIDTH = 118;
@@ -42,6 +43,9 @@ const PIP_HEIGHT = 168;
 
 export default function CallOverlay({
   conversationId,
+  conversationStartedAtMs,
+  premium,
+  directCallUnlocked,
   currentUserId,
   currentUserAvatar,
   currentUserGender = 'Other',
@@ -71,6 +75,18 @@ export default function CallOverlay({
 
   const phaseRef = useRef<CallPhase>('idle');
   const modeRef = useRef<CallMode>('Voice');
+  const videoAuthorizedRef = useRef(false);
+  const accessRef = useRef({ conversationStartedAtMs, premium, directCallUnlocked });
+  accessRef.current = { conversationStartedAtMs, premium, directCallUnlocked };
+  const allowMode = useCallback((next: CallMode) => {
+    if (videoAuthorizedRef.current) return true;
+    const current = accessRef.current;
+    const access = callAccess(current.conversationStartedAtMs, current.premium, current.directCallUnlocked);
+    const seconds = next === 'Video' ? access.videoRemaining : access.audioRemaining;
+    if (!seconds) return true;
+    Alert.alert(next === 'Video' ? 'Video Call Locked' : 'Audio Call Locked', `${next === 'Video' ? 'Video' : 'Audio'} unlocks in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}. Your current call can continue.`);
+    return false;
+  }, []);
   const mutedRef = useRef(false);
   const cameraEnabledRef = useRef(true);
   const callIdRef = useRef<string | null>(null);
@@ -171,6 +187,7 @@ export default function CallOverlay({
     turnConfiguredRef.current = false;
     pendingCandidates.current = [];
     callIdRef.current = null;
+    videoAuthorizedRef.current = false;
     void stopCallAudio();
     setLocalStream(null);
     setRemoteStream(null);
@@ -286,7 +303,19 @@ export default function CallOverlay({
 
   const handleSignal = useCallback(
     async (signal: Signal) => {
-      if (signal.conversationId !== conversationId || signal.fromUserId !== partner.id) return;
+      if (signal.conversationId !== conversationId) return;
+      if (signal.type === 'call.locked') {
+        if (signal.callId && signal.callId !== callIdRef.current) return;
+        if (signal.action === 'renegotiation') {
+          videoAuthorizedRef.current = false;
+          if (peerRef.current?.signalingState === 'have-local-offer') await peerRef.current.setLocalDescription({ type: 'rollback' }).catch(() => {});
+          await syncLocalMedia('Voice', peerRef.current).catch(() => {});
+          modeRef.current = 'Voice'; setMode('Voice'); configureAudioForCall('Voice');
+          Alert.alert('Video Call Locked', String(signal.error || 'Please wait for the video timer to finish. Your audio call can continue.'));
+        } else if (phaseRef.current === 'outgoing') cleanup();
+        return;
+      }
+      if (signal.fromUserId !== partner.id) return;
       const payload = signal.payload ?? {};
       if (signal.type === 'call.invite') {
         if (phaseRef.current !== 'idle') {
@@ -295,6 +324,7 @@ export default function CallOverlay({
         }
         callIdRef.current = String(payload.callId ?? '');
         const incomingMode: CallMode = payload.mode === 'Video' ? 'Video' : 'Voice';
+        videoAuthorizedRef.current = incomingMode === 'Video';
         modeRef.current = incomingMode;
         setMode(incomingMode);
         setCallPhase('incoming');
@@ -327,6 +357,7 @@ export default function CallOverlay({
         try {
           const peer = peerRef.current ?? (await createPeer(modeRef.current));
           const nextMode: CallMode = payload.mode === 'Video' ? 'Video' : payload.mode === 'Voice' ? 'Voice' : modeRef.current;
+          if (nextMode === 'Video') videoAuthorizedRef.current = true;
           if (nextMode !== modeRef.current) {
             await syncLocalMedia(nextMode, peer);
             modeRef.current = nextMode;
@@ -383,6 +414,7 @@ export default function CallOverlay({
   const startCall = useCallback(
     (callMode: CallMode) => {
       if (phaseRef.current !== 'idle') return;
+      if (!allowMode(callMode)) return;
       if (!webrtcAvailable) {
         Alert.alert(
           'Calls unavailable',
@@ -392,6 +424,7 @@ export default function CallOverlay({
       }
       const callId = `${currentUserId}-${Date.now()}`;
       callIdRef.current = callId;
+      videoAuthorizedRef.current = callMode === 'Video';
       modeRef.current = callMode;
       setMode(callMode);
       setCallPhase('outgoing');
@@ -409,7 +442,7 @@ export default function CallOverlay({
         }
       }, 35_000);
     },
-    [cleanup, configureAudioForCall, conversationId, currentUserId, emit, ensureLocalStream, partner.id, partner.name]
+    [allowMode, cleanup, configureAudioForCall, conversationId, currentUserId, emit, ensureLocalStream, partner.id, partner.name]
   );
 
   useEffect(() => {
@@ -543,6 +576,7 @@ export default function CallOverlay({
   const switchCallMode = useCallback(async () => {
     if (phaseRef.current !== 'connected' || !peerRef.current) return;
     const nextMode: CallMode = modeRef.current === 'Video' ? 'Voice' : 'Video';
+    if (!allowMode(nextMode)) return;
     try {
       const peer = peerRef.current;
       await syncLocalMedia(nextMode, peer);
@@ -555,7 +589,7 @@ export default function CallOverlay({
     } catch (error) {
       Alert.alert('Could not switch call', error instanceof Error ? error.message : 'Check camera and microphone permissions, then try again.');
     }
-  }, [configureAudioForCall, emit, syncLocalMedia]);
+  }, [allowMode, configureAudioForCall, emit, syncLocalMedia]);
 
   const flipCamera = () => {
     const track = localRef.current?.getVideoTracks()[0] as unknown as { _switchCamera?: () => void } | undefined;
@@ -604,6 +638,7 @@ export default function CallOverlay({
 
   const RTCView = RTCViewComponent;
   const isVideo = mode === 'Video';
+  const videoSwitchRemaining = videoAuthorizedRef.current ? 0 : callAccess(conversationStartedAtMs, premium, directCallUnlocked).videoRemaining;
   const localUrl = localStream ? (localStream as any).toURL?.() : null;
   const remoteUrl = remoteStream ? (remoteStream as any).toURL?.() : null;
 
@@ -799,7 +834,7 @@ export default function CallOverlay({
                 <View style={styles.controlCircle}>
                   <Ionicons name={isVideo ? 'call' : 'videocam'} size={21} color="#FFFFFF" />
                 </View>
-                <Text style={styles.controlText} numberOfLines={1}>{isVideo ? 'Voice call' : 'Video call'}</Text>
+                <Text style={styles.controlText} numberOfLines={1}>{isVideo ? 'Voice call' : videoSwitchRemaining ? `Video in ${Math.floor(videoSwitchRemaining / 60)}:${String(videoSwitchRemaining % 60).padStart(2, '0')}` : 'Video call'}</Text>
               </TouchableOpacity>
               )}
 

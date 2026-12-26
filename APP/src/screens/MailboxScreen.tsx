@@ -13,6 +13,7 @@ import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
   initialMailbox?: MailboxType;
+  creatorMode?: boolean;
   premium: boolean;
   approvedFriendIds: string[];
   outgoingRequests: string[];
@@ -27,6 +28,7 @@ interface Props {
 
 export default function MailboxScreen({
   initialMailbox = 'general',
+  creatorMode = false,
   premium,
   approvedFriendIds,
   outgoingRequests,
@@ -40,7 +42,7 @@ export default function MailboxScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboard();
-  const [mailbox, setMailbox] = useState<MailboxType>(initialMailbox);
+  const [mailbox, setMailbox] = useState<MailboxType>(creatorMode ? initialMailbox : 'general');
   const [folder, setFolder] = useState<'inbox' | 'sent'>('inbox');
   const [mails, setMails] = useState<MailItem[]>([]);
   const [unreadGeneral, setUnreadGeneral] = useState(0);
@@ -52,7 +54,7 @@ export default function MailboxScreen({
   const [sendingReply, setSendingReply] = useState(false);
   const [profilePartner, setProfilePartner] = useState<Partner | null>(null);
 
-  useEffect(() => { setMailbox(initialMailbox); }, [initialMailbox]);
+  useEffect(() => { setMailbox(creatorMode ? initialMailbox : 'general'); if (!creatorMode) { setActiveMail(null); setReplyText(''); } }, [initialMailbox, creatorMode]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -122,7 +124,7 @@ export default function MailboxScreen({
     ]);
   };
 
-  const creatorView = mailbox === 'creator';
+  const creatorView = creatorMode && mailbox === 'creator';
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top + 12 }]}>
@@ -152,14 +154,14 @@ export default function MailboxScreen({
           {unreadGeneral > 0 && <View style={styles.badge}><Text style={styles.badgeText}>{unreadGeneral}</Text></View>}
         </TouchableOpacity>
 
-        <TouchableOpacity
+        {creatorMode && <TouchableOpacity
           onPress={() => setMailbox('creator')}
           style={[styles.switchBtn, creatorView && styles.switchCreatorActive]}
         >
           <Ionicons name="sparkles" size={16} color={creatorView ? '#FFFFFF' : palette.violet} />
           <Text style={[styles.switchText, creatorView && styles.switchTextActive]}>Creator Mailbox</Text>
           {unreadCreator > 0 && <View style={styles.badge}><Text style={styles.badgeText}>{unreadCreator}</Text></View>}
-        </TouchableOpacity>
+        </TouchableOpacity>}
       </View>
 
       {creatorView && (

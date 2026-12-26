@@ -9,7 +9,7 @@ export const GENDER_AVATARS: Record<Gender, string> = {
 export function avatarFor(gender: Gender, avatar?: string | null) {
   const value = avatar?.trim();
   if (!value) return GENDER_AVATARS[gender];
-  if (value.startsWith('bloom-avatar://')) return value;
+  if (value.startsWith('bloom-avatar://') || value.startsWith('data:image/')) return value;
   // Existing accounts have stable URLs, so hash them to one of the new
   // illustrated portraits without displaying the old generated face or photo.
   let hash = 2166136261;

@@ -11,6 +11,7 @@ export interface UserRow {
   latitude: number | null; longitude: number | null; area: string; country_code: string;
   origin_country: string; origin_country_code: string; origin_flag: string;
   location_consent: number; location_updated_at: string | null; is_creator: number;
+  age_confirmed: number; picture_selected: number; name_confirmed: number; app_mode: 'user' | 'creator';
   created_at: string; updated_at: string;
 }
 
@@ -102,7 +103,7 @@ export function formatLocationForViewer(target: UserRow, viewer?: UserRow | null
       locationLabel: label,
       exactArea: canSeeExact ? (target.area || null) : null,
       distanceKm: null as number | null,
-      distanceLabel: target.city && target.city !== 'Private' ? (canSeeExact ? `${target.area ? `${target.area}, ` : ''}${target.city}` : `${target.city} (2–3 km area)`) : 'Location private',
+      distanceLabel: target.city && target.city !== 'Private' ? (canSeeExact ? `${target.area ? `${target.area}, ` : ''}${target.city}` : `${target.city}`) : 'Location private',
       approxRadiusKm: canSeeExact ? 0 : 3,
       latitude: null as number | null,
       longitude: null as number | null,
@@ -143,14 +144,12 @@ export function formatLocationForViewer(target: UserRow, viewer?: UserRow | null
     : null;
   const distanceKm = approxDistance !== null ? Number(Math.max(2.5, Math.round(approxDistance * 2) / 2).toFixed(1)) : null;
   const distanceLabel = distanceKm === null
-    ? `Near ${target.city} (2–3 km radius)`
-    : distanceKm <= 3.5
-      ? 'Within 2–3 km'
-      : `~${Math.round(distanceKm)} km away (±2–3 km)`;
+    ? `${target.city}`
+    : `${Math.round(distanceKm)} km away`;
 
   return {
     locationPrecision: 'approximate' as const,
-    locationLabel: `${target.city}, ${target.country} (2–3 km area)`,
+    locationLabel: `${target.city}, ${target.country}`,
     exactArea: null as string | null,
     distanceKm,
     distanceLabel,
@@ -205,6 +204,10 @@ export function privateUser(user: UserRow) {
   const totalCoins = (walletRow?.purchased_coins ?? 0) + (walletRow?.earned_coins ?? 0);
   return {
     ...publicUser(user, user),
+    ageConfirmed: Boolean(user.age_confirmed),
+    pictureSelected: Boolean(user.picture_selected),
+    nameConfirmed: Boolean(user.name_confirmed),
+    appMode: user.app_mode,
     points: user.points,
     coins: totalCoins,
     premium: isPremium(user),

@@ -3,9 +3,10 @@ import * as RN from 'react-native';
 import { Ionicons as NativeIonicons } from '@expo/vector-icons';
 import { LinearGradient as NativeLinearGradient } from 'expo-linear-gradient';
 
-type Appearance = { theme: 'light' | 'dark'; fontScale: number };
+type Appearance = { theme: 'light' | 'dark'; fontScale: number; creatorMode?: boolean };
 const AppearanceContext = createContext<Appearance>({ theme: 'light', fontScale: 1 });
 export const AppearanceProvider = AppearanceContext.Provider;
+export function useCreatorMode() { return Boolean(useContext(AppearanceContext).creatorMode); }
 
 const darkColors: Record<string, string> = {
   '#241018': '#F7EDF2', '#705864': '#D4C0CA', '#A28D96': '#AA96A2',

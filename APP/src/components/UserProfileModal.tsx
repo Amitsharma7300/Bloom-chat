@@ -1,3 +1,4 @@
+import { useCreatorMode } from './ThemedPrimitives';
 import React, { useEffect, useState } from 'react';
 import { Alert, Linking, Modal, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -53,6 +54,7 @@ export default function UserProfileModal({
   onCoinsSent,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const creatorMode = useCreatorMode();
   const keyboard = useKeyboard();
   useScreenProtection('profile-modal', visible);
 
@@ -69,6 +71,7 @@ export default function UserProfileModal({
   const [likedByMe, setLikedByMe] = useState(false);
 
   useEffect(() => {
+    if (!creatorMode) setMailType('general');
     if (!visible || !partner) {
       setSubView('profile');
       setMailSubject('');
@@ -89,19 +92,19 @@ export default function UserProfileModal({
       })
       .catch(() => { if (active) setDetail(null); });
     return () => { active = false; };
-  }, [visible, partner?.id, isFriend, friendPending]);
+  }, [visible, partner?.id, isFriend, friendPending, creatorMode]);
 
   if (!partner) return null;
 
   const person = detail ?? partner;
   const effectiveIsFriend = detail?.isFriend ?? isFriend;
   const effectivePending = localRequested || (detail?.friendPending ?? friendPending);
-  const isCreator = Boolean(person.isCreator);
+  const isCreator = creatorMode && Boolean(person.isCreator);
   const originCountry = person.originCountry || person.country || 'Private';
   const originFlag = person.originFlag || person.flag || flagForCountry(originCountry, person.originCountryCode || person.countryCode);
   const exactLocation = person.locationPrecision === 'exact';
   const locationText = person.locationLabel || (person.city && person.city !== 'Private' ? `${person.city}, ${person.country}` : person.country);
-  const distanceText = person.distanceLabel || (exactLocation ? 'Exact location shared' : 'Approx. 2–3 km radius');
+  const distanceText = person.distanceLabel || person.city;
 
   const openMap = () => {
     if (typeof person.latitude !== 'number' || typeof person.longitude !== 'number') return;
@@ -306,11 +309,9 @@ export default function UserProfileModal({
                     <View style={styles.geoHead}>
                       <Ionicons name="location" size={15} color={exactLocation ? palette.mint : palette.coral} />
                       <Text style={styles.geoKicker}>LOCATION</Text>
-                      <View style={[styles.precisionTag, exactLocation ? styles.exactTag : styles.approxTag]}>
-                        <Text style={[styles.precisionText, exactLocation ? styles.exactText : styles.approxText]}>
-                          {exactLocation ? 'EXACT · PRO' : '2–3 KM'}
-                        </Text>
-                      </View>
+                      {exactLocation && <View style={[styles.precisionTag, styles.exactTag]}>
+                        <Text style={[styles.precisionText, styles.exactText]}>EXACT</Text>
+                      </View>}
                     </View>
                     <Text style={styles.geoValue} numberOfLines={2}>{locationText}</Text>
                     <Text style={styles.geoSub}>{distanceText}</Text>

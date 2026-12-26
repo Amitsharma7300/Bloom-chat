@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, useWindowDimensions } from 'react-native';
 import { ScrollView, Text, TouchableOpacity, View } from '../components/ThemedPrimitives';
 import { Ionicons } from '../components/ThemedPrimitives';
 import { LinearGradient } from '../components/ThemedPrimitives';
@@ -13,6 +13,10 @@ import type { ChatMode } from '../types/chat';
 import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
+  creatorMode?: boolean;
+  onOpenLiked: () => void;
+  theme?: 'light' | 'dark';
+  onToggleTheme: () => void;
   premium: boolean;
   points: number;
   coins?: number;
@@ -36,6 +40,10 @@ interface Props {
 }
 
 export default function HomeScreen({
+  creatorMode = false,
+  onOpenLiked,
+  theme = 'light',
+  onToggleTheme,
   premium,
   points,
   coins = 0,
@@ -58,6 +66,7 @@ export default function HomeScreen({
   onCoinsSent,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const compactHeader = useWindowDimensions().width < (creatorMode ? 400 : 360);
   const [selectedPerson, setSelectedPerson] = useState<Partner | null>(null);
   const onlinePeople = people.filter((person) => person.online);
   const featuredPeople = onlinePeople.length ? onlinePeople : people;
@@ -66,27 +75,25 @@ export default function HomeScreen({
     <>
       <ScrollView style={styles.screen} contentContainerStyle={[styles.content, { paddingTop: insets.top + 10 }]} showsVerticalScrollIndicator={false}>
         <View style={styles.topbar}>
-          <View style={styles.topbarLeft}>
-            <TouchableOpacity accessibilityLabel="Open menu" onPress={onOpenMenu} style={styles.roundButton}>
+          <View style={[styles.topbarLeft, compactHeader && { gap: 4 }]}>
+            <TouchableOpacity hitSlop={6} accessibilityRole="button" accessibilityLabel="Open menu" onPress={onOpenMenu} style={[styles.roundButton, compactHeader && { width: 32, height: 36 }]}>
               <Ionicons name="menu" size={23} color={palette.ink} />
             </TouchableOpacity>
-            <BloomLogo compact />
+            <View style={creatorMode && compactHeader ? { marginHorizontal: -8, transform: [{ scale: 0.84 }] } : undefined}>
+              <BloomLogo compact />
+            </View>
           </View>
-          <View style={styles.topbarRight}>
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel="Open Coins and Points"
-              onPress={onOpenWallet}
-              activeOpacity={0.82}
-              style={[styles.statusChip, premium && styles.statusChipPro]}
-            >
-              <Ionicons name={premium ? 'diamond' : 'wallet'} size={15} color={premium ? palette.gold : palette.coral} />
-              <View>
-                <Text style={styles.statusChipTitle}>{premium ? 'Bloom PRO' : 'Bloom'}</Text>
-                <Text style={styles.statusChipSub}>{coins} Coins · {points} pts</Text>
-              </View>
+          <View style={[styles.topbarRight, compactHeader && { gap: 4 }]}>
+            <TouchableOpacity hitSlop={6} accessibilityRole="button" accessibilityLabel={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} onPress={onToggleTheme} style={[styles.roundButton, compactHeader && { width: 32, height: 36 }]}>
+              <Ionicons name={theme === 'dark' ? 'sunny-outline' : 'moon-outline'} size={21} color={palette.ink} />
             </TouchableOpacity>
-            <TouchableOpacity accessibilityLabel="Notifications" onPress={onOpenNotifications} style={styles.roundButton}>
+            <TouchableOpacity hitSlop={6} accessibilityRole="button" accessibilityLabel="Open coin wallet" onPress={onOpenWallet} style={[styles.roundButton, compactHeader && { width: 32, height: 36 }]}>
+              <Ionicons name="wallet-outline" size={21} color={palette.ink} />
+            </TouchableOpacity>
+            {creatorMode && <TouchableOpacity hitSlop={6} accessibilityRole="button" accessibilityLabel="Open liked profiles" onPress={onOpenLiked} style={[styles.roundButton, compactHeader && { width: 32, height: 36 }]}>
+              <Ionicons name="heart-outline" size={21} color={palette.ink} />
+            </TouchableOpacity>}
+            <TouchableOpacity hitSlop={6} accessibilityRole="button" accessibilityLabel="Notifications" onPress={onOpenNotifications} style={[styles.roundButton, compactHeader && { width: 32, height: 36 }]}>
               <Ionicons name="notifications-outline" size={21} color={palette.ink} />
               {unreadNotifications > 0 && <View style={styles.badgeDot} />}
             </TouchableOpacity>
@@ -99,39 +106,6 @@ export default function HomeScreen({
             <Text style={styles.title}>Good conversations{`\n`}start here.</Text>
           </View>
         </View>
-
-        <LinearGradient colors={['#2A0B17', '#6C1936', '#8E1838']} style={styles.hero}>
-          <View style={styles.glowOne} />
-          <View style={styles.glowTwo} />
-          <View style={styles.livePill}>
-            <View style={styles.liveDot} />
-            <Text style={styles.liveText}>Live matching</Text>
-          </View>
-          <Text style={styles.heroTitle}>Meet someone new,{`\n`}right now.</Text>
-          <Text style={styles.heroBody}>
-            {premium
-              ? 'Random matching is free. Your Bloom Premium unlocks instant audio & video calls.'
-              : 'Text chat is free (Audio at 1m, Video at 2m). Start direct Voice/Video with Premium or Coins.'}
-          </Text>
-          <View style={styles.faceStack}>
-            {featuredPeople.slice(0, 4).map((person, index) => (
-              <PersonAvatar key={person.id} avatar={person.avatar} gender={person.gender} style={[styles.face, { marginLeft: index ? -9 : 0, zIndex: 5 - index }]} />
-            ))}
-            <View style={styles.more}>
-              <Text style={styles.moreText}>{onlinePeople.length ? `+${onlinePeople.length}` : 'NEW'}</Text>
-            </View>
-          </View>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Start a new chat" onPress={() => onStartChat('Text')} activeOpacity={0.86} style={shadow.coral}>
-            <LinearGradient colors={['#F06482', '#A52A4D']} style={styles.startButton}>
-              <Ionicons name="chatbubbles" size={21} color="#FFF" />
-              <Text style={styles.startText}>Find a match</Text>
-              <Ionicons name="arrow-forward" size={20} color="#FFF" />
-            </LinearGradient>
-          </TouchableOpacity>
-          <Text style={styles.privateLine}>
-            <Ionicons name="lock-closed" size={11} /> Private ID • Block & report • Leave anytime
-          </Text>
-        </LinearGradient>
 
         <View style={styles.sectionHead}>
           <Text style={styles.sectionTitle}>Choose your way to connect</Text>
@@ -159,6 +133,39 @@ export default function HomeScreen({
             </TouchableOpacity>
           ))}
         </View>
+
+        <LinearGradient colors={['#2A0B17', '#6C1936', '#8E1838']} style={styles.hero}>
+          <View style={styles.glowOne} />
+          <View style={styles.glowTwo} />
+          <View style={styles.livePill}>
+            <View style={styles.liveDot} />
+            <Text style={styles.liveText}>Live matching</Text>
+          </View>
+          <Text style={styles.heroTitle}>Find a Match</Text>
+          <Text style={styles.heroBody}>
+            {premium
+              ? 'Random matching is free. Your Bloom Premium unlocks instant audio & video calls.'
+              : 'Text chat is free (Audio at 1m, Video at 2m). Start direct Voice/Video with Premium or Coins.'}
+          </Text>
+          <View style={styles.faceStack}>
+            {featuredPeople.slice(0, 4).map((person, index) => (
+              <PersonAvatar key={person.id} avatar={person.avatar} gender={person.gender} style={[styles.face, { marginLeft: index ? -9 : 0, zIndex: 5 - index }]} />
+            ))}
+            <View style={styles.more}>
+              <Text style={styles.moreText}>{onlinePeople.length ? `+${onlinePeople.length}` : 'NEW'}</Text>
+            </View>
+          </View>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Start a new chat" onPress={() => onStartChat('Text')} activeOpacity={0.86} style={shadow.coral}>
+            <LinearGradient colors={['#F06482', '#A52A4D']} style={styles.startButton}>
+              <Ionicons name="chatbubbles" size={21} color="#FFF" />
+              <Text style={styles.startText}>Find a Match</Text>
+              <Ionicons name="arrow-forward" size={20} color="#FFF" />
+            </LinearGradient>
+          </TouchableOpacity>
+          <Text style={styles.privateLine}>
+            <Ionicons name="lock-closed" size={11} /> Private ID • Block & report • Leave anytime
+          </Text>
+        </LinearGradient>
 
         <View style={styles.sectionHead}>
           <Text style={styles.sectionTitle}>{onlinePeople.length ? 'Online now' : 'Featured members'}</Text>
@@ -226,7 +233,7 @@ const styles = StyleSheet.create({
   planPill: { flexDirection: 'row', gap: 5, alignItems: 'center', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 14, backgroundColor: palette.coralSoft },
   planPillPro: { backgroundColor: palette.goldSoft },
   planText: { color: palette.inkSoft, fontSize: 9, fontWeight: '900' },
-  hero: { borderRadius: 29, padding: 19, overflow: 'hidden', ...shadow.card },
+  hero: { marginTop: 20, borderRadius: 29, padding: 19, overflow: 'hidden', ...shadow.card },
   glowOne: { position: 'absolute', width: 190, height: 190, borderRadius: 95, borderWidth: 35, borderColor: 'rgba(255,255,255,0.05)', right: -72, top: -67 },
   glowTwo: { position: 'absolute', width: 130, height: 130, borderRadius: 65, backgroundColor: 'rgba(255,199,214,0.07)', left: -48, bottom: -55 },
   livePill: { alignSelf: 'flex-start', flexDirection: 'row', gap: 6, alignItems: 'center', borderRadius: 14, paddingHorizontal: 9, paddingVertical: 6, backgroundColor: 'rgba(255,255,255,0.1)' },
@@ -241,7 +248,7 @@ const styles = StyleSheet.create({
   startButton: { height: 54, borderRadius: 27, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', gap: 9 },
   startText: { color: '#FFF', fontSize: 14, fontWeight: '900', flex: 1, textAlign: 'center' },
   privateLine: { color: 'rgba(255,255,255,0.6)', fontSize: 8.5, textAlign: 'center', marginTop: 10 },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 22, marginBottom: 10 },
+  sectionHead: { flexWrap: 'wrap', gap: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 22, marginBottom: 10 },
   sectionTitle: { color: palette.ink, fontSize: 15, fontWeight: '900' },
   sectionHint: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '700' },
   faqLink: { color: palette.coral, fontSize: 10.5, fontWeight: '900' },

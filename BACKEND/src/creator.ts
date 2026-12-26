@@ -217,6 +217,7 @@ creatorApi.get('/overview', (request, response) => {
 });
 creatorApi.post('/apply', (request, response) => {
   const user = auth(request);
+  if (!user.age_confirmed || user.age < 18) return response.status(403).json({ error: 'Confirm your adult age in your profile before applying' });
   if (user.gender !== 'Man' && user.gender !== 'Woman') return response.status(403).json({ error: 'Creator applications are currently for registered men and women' });
   if (request.body?.biometricConsent !== true) return response.status(400).json({ error: 'Biometric photo consent is required' });
   if (!readyForVerification()) return response.status(503).json({ error: 'Creator identity verification is not configured yet' });
@@ -278,7 +279,7 @@ creatorApi.post('/coins/transfer', (request, response) => {
 creatorApi.post('/withdrawals', (request, response) => {
   const body = z.object({ coins: z.number().int().positive().max(1000000), clientRequestId: z.string().min(16).max(80) }).safeParse(request.body);
   if (!body.success) return response.status(400).json({ error: 'Invalid withdrawal' });
-  const user = auth(request); if (!approved(user.id)) return response.status(403).json({ error: 'Admin creator approval is required' });
+  const user = auth(request); if (!user.age_confirmed || user.age < 18) return response.status(403).json({ error: 'Confirm your adult age in your profile before requesting payouts' }); if (!approved(user.id)) return response.status(403).json({ error: 'Admin creator approval is required' });
   const previous = db.prepare('SELECT id,coins,payout_paise,commission_paise FROM creator_withdrawals WHERE user_id=? AND client_request_id=?').get(user.id, body.data.clientRequestId) as { id: string; coins: number; payout_paise: number; commission_paise: number } | undefined;
   if (previous) return previous.coins === body.data.coins ? response.json({ requested: true, duplicate: true, payoutPaise: previous.payout_paise, commissionPaise: previous.commission_paise }) : response.status(409).json({ error: 'Withdrawal request ID was already used' });
   const config = settings(); if (body.data.coins < config.min_withdrawal_coins) return response.status(400).json({ error: `Minimum withdrawal is ${config.min_withdrawal_coins} Coins` });

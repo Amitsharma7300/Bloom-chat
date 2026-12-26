@@ -99,6 +99,9 @@ try {
 
   const freeProfileB = (await req(`/api/v1/users/${userB.user.id}/profile`, 'GET', undefined, authA)).payload.profile;
   ensure(freeProfileB.locationPrecision === 'approximate' && freeProfileB.exactArea === null, 'Free user should only see approximate 2-3 km location');
+  ensure(locB.locationPrecision === 'exact' && locB.latitude === 12.9352 && locB.longitude === 77.6245, 'Own location must remain exact');
+  ensure(freeProfileB.latitude !== locB.latitude && freeProfileB.longitude !== locB.longitude, 'Free viewer received the exact pin');
+  ensure(!/2[-\u2013]3|\u00b1/.test(freeProfileB.locationLabel + freeProfileB.distanceLabel), 'Location labels disclose the offset');
   ensure(freeProfileB.originFlag === '🇮🇳' && freeProfileB.originCountry === 'India', 'Origin flag missing on profile');
 
   const nearbyFree = (await req('/api/v1/people/nearby?radiusKm=50', 'GET', undefined, authA)).payload;
@@ -126,6 +129,17 @@ try {
   const videoLockedPromise = nextWsEvent(wsA, (e) => e.type === 'call.locked' && e.mode === 'Video');
   wsA.send(JSON.stringify({ type: 'call.invite', conversationId: matchRes.conversationId, targetUserId: userB.user.id, payload: { callId: 'c3', mode: 'Video' } }));
   ensure((await videoLockedPromise).remainingSeconds > 0, 'Video call was not locked before 2 minutes');
+
+  // A connected audio call must not bypass video's independent unlock via renegotiation.
+  const videoSdp = { type: 'offer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendrecv\r\n' };
+  for (const mode of ['Video', 'Voice']) {
+    const upgradeLocked = nextWsEvent(wsA, e => e.type === 'call.locked' && e.action === 'renegotiation');
+    wsA.send(JSON.stringify({ type: 'call.offer', conversationId: matchRes.conversationId, targetUserId: userB.user.id, payload: { callId: 'c2', mode, description: videoSdp } }));
+    ensure((await upgradeLocked).remainingSeconds > 0, 'Voice-to-video bypassed the 2-minute timer');
+  }
+  const voiceStillWorks = nextWsEvent(wsB, e => e.type === 'call.offer' && e.payload?.mode === 'Voice');
+  wsA.send(JSON.stringify({ type: 'call.offer', conversationId: matchRes.conversationId, targetUserId: userB.user.id, payload: { callId: 'c2', mode: 'Voice', description: { type: 'offer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' } } }));
+  ensure((await voiceStillWorks).payload.mode === 'Voice', 'Denied video upgrade interrupted audio signaling');
 
   // Backdate conversation by 2m15s -> Video unlocks
   db.prepare('UPDATE conversations SET created_at=? WHERE id=?').run(new Date(Date.now() - 135_000).toISOString(), matchRes.conversationId);
@@ -157,6 +171,12 @@ try {
   const proVideoRelayed = nextWsEvent(wsB, (e) => e.type === 'call.invite' && e.payload?.callId === 'pro-video-0s');
   wsA.send(JSON.stringify({ type: 'call.invite', conversationId: proMatch.conversationId, targetUserId: userB.user.id, payload: { callId: 'pro-video-0s', mode: 'Video' } }));
   ensure((await proVideoRelayed).payload.mode === 'Video', 'Premium user was blocked from immediate Video call');
+  const proVideoAnswer = nextWsEvent(wsA, e => e.type === 'call.answer' && e.payload?.callId === 'pro-video-0s');
+  wsB.send(JSON.stringify({ type: 'call.answer', conversationId: proMatch.conversationId, targetUserId: userA.user.id, payload: { callId: 'pro-video-0s', mode: 'Video', description: { ...videoSdp, type: 'answer' } } }));
+  ensure((await proVideoAnswer).payload.mode === 'Video', 'Free recipient cannot answer an authorized Premium video call');
+  const unrelatedUpgrade = nextWsEvent(wsB, e => e.type === 'call.locked' && e.action === 'renegotiation');
+  wsB.send(JSON.stringify({ type: 'call.offer', conversationId: proMatch.conversationId, targetUserId: userA.user.id, payload: { callId: 'different-call', mode: 'Video', description: videoSdp } }));
+  ensure((await unrelatedUpgrade).remainingSeconds > 0, 'Video permission leaked into a different call');
   // Free user B in the same fresh conversation is still restricted until 3m/5m
   const freeBLocked = nextWsEvent(wsB, (e) => e.type === 'call.locked' && e.mode === 'Voice');
   wsB.send(JSON.stringify({ type: 'call.invite', conversationId: proMatch.conversationId, targetUserId: userA.user.id, payload: { callId: 'free-b-0s', mode: 'Voice' } }));
@@ -177,9 +197,18 @@ try {
 
   // Promote User B to Creator and send Creator Mail
   db.prepare('UPDATE users SET is_creator=1 WHERE id=?').run(userB.user.id);
+  ensure((await req('/api/v1/mail', 'POST', { recipientId: userB.user.id, subject: 'Hidden', body: 'Mode check', mailboxType: 'creator' }, authA)).status === 403, 'Creator mail visible outside Creator Mode');
+  await req('/api/v1/me/mode', 'PATCH', { mode: 'creator' }, authA);
+  await req('/api/v1/me/mode', 'PATCH', { mode: 'creator' }, authB);
   const creatorMailRes = await req('/api/v1/mail', 'POST', { recipientId: userB.user.id, subject: 'Collab', body: 'For your creator inbox!', mailboxType: 'creator' }, authA);
   ensure(creatorMailRes.status === 201, 'Creator mail failed for verified creator');
 
+  await req('/api/v1/me/mode', 'PATCH', { mode: 'user' }, authB);
+  ensure((await req('/api/v1/mail?mailbox=creator', 'GET', undefined, authB)).status === 403, 'Creator inbox accessible in User Mode');
+  ensure(!(await req('/api/v1/notifications', 'GET', undefined, authB)).payload.notifications.some(n => n.kind === 'creator_mail'), 'Creator notification visible in User Mode');
+  await req('/api/v1/notifications/read-all', 'PATCH', undefined, authB);
+  await req('/api/v1/me/mode', 'PATCH', { mode: 'creator' }, authB);
+  ensure((await req('/api/v1/notifications', 'GET', undefined, authB)).payload.notifications.some(n => n.kind === 'creator_mail' && !n.readAt), 'Hidden Creator notifications were silently marked read');
   const genInbox = (await req('/api/v1/mail?mailbox=general&folder=inbox', 'GET', undefined, authB)).payload;
   const creInbox = (await req('/api/v1/mail?mailbox=creator&folder=inbox', 'GET', undefined, authB)).payload;
   ensure(genInbox.mails.length === 1 && genInbox.mails[0].mailboxType === 'general' && genInbox.unreadGeneral === 1, 'General mailbox did not stay separate');

@@ -83,7 +83,12 @@ export async function getCurrentUser() {
 export async function updatePreferences(preferences: { theme?: 'light' | 'dark'; fontScale?: number }) {
   return (await request<{ user: SessionUser }>('/me/preferences', { method: 'PATCH', body: JSON.stringify(preferences) })).user;
 }
+export async function updateAppMode(mode: 'user' | 'creator') {
+  return (await request<{ user: SessionUser }>('/me/mode', { method: 'PATCH', body: JSON.stringify({ mode }) })).user;
+}
 export async function updateProfile(profile: {
+  age?: number;
+  ageConfirmed?: true;
   name?: string;
   gender?: 'Man' | 'Woman' | 'Other';
   about?: string;
@@ -123,7 +128,21 @@ export async function createSession(gender: 'Man' | 'Woman') {
   return result.user;
 }
 
-export async function clearApiSession() { await removeToken(); }
+const realtimeDisposers = new Set<() => void>();
+export async function clearApiSession() {
+  for (const dispose of [...realtimeDisposers]) dispose();
+  pendingRealtimeEvents.length = 0;
+  await removeToken();
+}
+export async function deleteAnonymousProfile() {
+  try {
+    await request<null>('/me', { method: 'DELETE', body: JSON.stringify({ confirmation: 'RESET_ANONYMOUS_PROFILE' }) });
+  } catch (error) {
+    // A retry after a lost success response can find the account already removed.
+    if (!(error instanceof ApiError && error.status === 401)) throw error;
+  }
+  await clearApiSession();
+}
 export async function getPeople() { return (await request<{ people: Partner[] }>('/people')).people; }
 export async function getUserProfile(userId: string) { return (await request<{ profile: UserProfileDetail }>(`/users/${userId}/profile`)).profile; }
 export async function getNearbyPeople(radiusKm?: number, gender: 'All' | 'Man' | 'Woman' = 'All') {
@@ -156,7 +175,7 @@ export async function swipeDatingCard(targetId: string, action: 'like' | 'pass' 
 }
 
 export async function getFriends() { return (await request<{ friends: Partner[] }>('/friends')).friends; }
-export async function getFriendRequests() { return request<{ incoming: Partner[]; outgoing: string[] }>('/friend-requests'); }
+export async function getFriendRequests() { return request<{ incoming: Partner[]; outgoing: string[]; outgoingProfiles: Partner[] }>('/friend-requests'); }
 export async function acceptFriendRequest(senderId: string) { return request<{ friend: Partner }>(`/friend-requests/${senderId}/accept`, { method: 'POST' }); }
 export async function declineFriendRequest(senderId: string) { return request<null>(`/friend-requests/${senderId}`, { method: 'DELETE' }); }
 export function onFriendRequestCancelled(listener: (receiverId: string) => void) {
@@ -362,15 +381,39 @@ export function connectRealtime(onEvent: (event: any) => void) {
       realtimeSockets.add(socket!);
       while (pendingRealtimeEvents.length && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(pendingRealtimeEvents.shift()));
     };
-    socket.onmessage = (event) => { try { onEvent(JSON.parse(event.data)); } catch { /* ignore malformed server event */ } };
-    socket.onclose = () => { realtimeSockets.delete(socket!); if (!disposed) reconnectTimer = setTimeout(() => { void connect(); }, 2000); };
+    socket.onmessage = (event) => { if (disposed) return; try { onEvent(JSON.parse(event.data)); } catch { /* ignore malformed server event */ } };
+    socket.onclose = (event) => { realtimeSockets.delete(socket!); if (!disposed && event.code !== 4001) reconnectTimer = setTimeout(() => { void connect(); }, 2000); };
   };
   void connect();
-  return () => { disposed = true; if (reconnectTimer) clearTimeout(reconnectTimer); if (socket) realtimeSockets.delete(socket); socket?.close(); };
+  const dispose = () => { disposed = true; if (reconnectTimer) clearTimeout(reconnectTimer); if (socket) realtimeSockets.delete(socket); socket?.close(); realtimeDisposers.delete(dispose); };
+  realtimeDisposers.add(dispose);
+  return dispose;
 }
 
 export function sendRealtime(event: unknown) {
   const socket = [...realtimeSockets].find((connection) => connection.readyState === WebSocket.OPEN);
   if (socket) socket.send(JSON.stringify(event));
-  else pendingRealtimeEvents.push(event);
+  else if (realtimeDisposers.size) pendingRealtimeEvents.push(event);
+}
+
+export async function updatePicture(picture: string, onProgress: (percent: number) => void): Promise<SessionUser> {
+  const token = await getToken();
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PATCH', `${activeApiOrigin}/api/v1/me/picture`);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.timeout = 45000;
+    xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress(Math.round(event.loaded / event.total * 100)); };
+    xhr.onload = () => {
+      try {
+        const payload = JSON.parse(xhr.responseText);
+        if (xhr.status < 200 || xhr.status >= 300) reject(new Error(payload.error || 'Upload failed'));
+        else resolve(payload.user);
+      } catch { reject(new Error('Invalid upload response')); }
+    };
+    xhr.onerror = () => reject(new Error('Upload failed. Check your connection.'));
+    xhr.ontimeout = () => reject(new Error('Upload timed out. Please retry.'));
+    xhr.send(JSON.stringify({ picture }));
+  });
 }

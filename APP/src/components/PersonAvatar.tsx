@@ -19,5 +19,5 @@ const portraitSources: Record<Gender, ImageSourcePropType[]> = {
 export default function PersonAvatar({ avatar, gender, style, blurRadius }: Props) {
   const preferred = avatarFor(gender, avatar);
   const variant = preferred.endsWith('/1') ? 1 : 0;
-  return <Image source={portraitSources[gender][variant] ?? portraitSources[gender][0]} style={style} blurRadius={blurRadius} resizeMode="cover" />;
+  return <Image source={avatar?.startsWith('data:image/') ? { uri: avatar } : portraitSources[gender][variant] ?? portraitSources[gender][0]} style={style} blurRadius={blurRadius} resizeMode="cover" />;
 }

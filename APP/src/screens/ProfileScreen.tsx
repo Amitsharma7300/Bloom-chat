@@ -1,3 +1,6 @@
+import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
+import ProfileCompletion from '../components/ProfileCompletion';
 import React, { useState } from 'react';
 import { Alert, Modal, StyleSheet } from 'react-native';
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from '../components/ThemedPrimitives';
@@ -14,6 +17,7 @@ import type { SessionUser } from '../types/chat';
 
 interface Props {
   user: SessionUser;
+  editInitially?: boolean;
   unreadGeneralMail?: number;
   unreadCreatorMail?: number;
   onBack: () => void;
@@ -32,6 +36,7 @@ const INTEREST_PRESETS = ['Music', 'Travel', 'Movies', 'Coffee', 'Tech', 'Fitnes
 
 export default function ProfileScreen({
   user,
+  editInitially = false,
   unreadGeneralMail = 0,
   unreadCreatorMail = 0,
   onBack,
@@ -47,7 +52,15 @@ export default function ProfileScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboard();
-  const [editOpen, setEditOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(editInitially);
+  const [age, setAge] = useState(user.ageConfirmed ? String(user.age) : '');
+  const [confirmAge, setConfirmAge] = useState(Boolean(user.ageConfirmed));
+  const [pictureOpen, setPictureOpen] = useState(false);
+  const [picture, setPicture] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [pictureError, setPictureError] = useState('');
+  const [customInterest, setCustomInterest] = useState('');
   const [name, setName] = useState(user.name);
   const [about, setAbout] = useState(user.about);
   const [language, setLanguage] = useState(user.language);
@@ -61,9 +74,11 @@ export default function ProfileScreen({
 
   const originFlag = user.originFlag || user.flag || flagForCountry(user.originCountry || user.country, user.originCountryCode || user.countryCode);
   const displayOrigin = user.originCountry || user.country || 'Private';
-  const displayLocation = user.city && user.city !== 'Private' ? `${user.area ? `${user.area}, ` : ''}${user.city}, ${user.country}` : 'Not set yet';
+  const displayLocation = user.locationLabel && user.locationLabel !== 'Private' ? user.locationLabel : user.city && user.city !== 'Private' ? `${user.area ? `${user.area}, ` : ''}${user.city}, ${user.country}` : 'Not set yet';
 
   const openEditor = () => {
+    setAge(user.ageConfirmed ? String(user.age) : '');
+    setConfirmAge(Boolean(user.ageConfirmed));
     setName(user.name);
     setAbout(user.about);
     setLanguage(user.language);
@@ -86,10 +101,15 @@ export default function ProfileScreen({
       Alert.alert('Invalid name', 'Name must be at least 2 characters.');
       return;
     }
+    if (age && (!/^\d{2,3}$/.test(age) || Number(age) < 18 || Number(age) > 120 || !confirmAge)) {
+      Alert.alert('Confirm your age', 'Enter your actual age between 18 and 120 and confirm it.');
+      return;
+    }
     setSaving(true);
     try {
       const updated = await api.updateProfile({
         name: name.trim(),
+        ...(age && confirmAge ? { age: Number(age), ageConfirmed: true as const } : {}),
         about: about.trim(),
         language: language.trim() || 'English',
         city: city.trim() || 'Private',
@@ -137,6 +157,27 @@ export default function ProfileScreen({
     }
   };
 
+  const choosePhoto = async () => {
+    setPictureError('');
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1], quality: 0.85 });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      if (asset.fileSize && asset.fileSize > 10_000_000) throw new Error('Choose an image smaller than 10 MB.');
+      if (asset.mimeType && !['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].includes(asset.mimeType)) throw new Error('Choose a supported photo.');
+      const converted = await ImageManipulator.manipulateAsync(asset.uri, [{ resize: { width: 640 } }], { format: ImageManipulator.SaveFormat.JPEG, compress: 0.8, base64: true });
+      if (!converted.base64 || converted.base64.length > 2_666_668) throw new Error('Photo is too large. Choose a smaller image.');
+      setPicture(`data:image/jpeg;base64,${converted.base64}`);
+    } catch (error) { setPictureError(error instanceof Error ? error.message : 'Could not open photo'); }
+  };
+  const savePicture = async () => {
+    if (!picture || uploading) return;
+    setUploading(true); setProgress(0); setPictureError('');
+    try { onUserUpdate(await api.updatePicture(picture, setProgress)); setPictureOpen(false); setPicture(null); }
+    catch (error) { setPictureError(error instanceof Error ? error.message : 'Upload failed'); }
+    finally { setUploading(false); }
+  };
+
   return (
     <>
       <ScrollView style={styles.screen} contentContainerStyle={[styles.content, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
@@ -161,7 +202,7 @@ export default function ProfileScreen({
           <View style={styles.heroTopRow}>
             <View style={styles.heroPill}>
               <View style={styles.liveDot} />
-              <Text style={styles.heroPillText}>{user.isCreator ? 'Verified Creator' : 'Ready to meet someone'}</Text>
+              <Text style={styles.heroPillText}>{user.appMode === 'creator' && user.isCreator ? 'Verified Creator' : 'Ready to meet someone'}</Text>
             </View>
             <View style={styles.originPill}>
               <Text style={{ fontSize: 15 }}>{originFlag}</Text>
@@ -170,12 +211,16 @@ export default function ProfileScreen({
           </View>
           <View style={styles.avatarWrap}>
             <PersonAvatar avatar={user.avatar} gender={user.gender} style={styles.avatar} />
+            <TouchableOpacity accessibilityLabel="Edit profile picture" onPress={() => { setPicture(null); setPictureError(''); setPictureOpen(true); }} style={{ position: 'absolute', right: -2, bottom: -2, backgroundColor: palette.surface, borderRadius: 18, padding: 8 }}>
+              <Ionicons name="pencil" size={16} color={palette.coral} />
+            </TouchableOpacity>
           </View>
           <Text style={styles.name}>{user.name}</Text>
-          <Text style={styles.avatarLabel}>Illustrated avatar · {user.gender} · 18+</Text>
+          <Text style={styles.avatarLabel}>{user.gender} / {user.ageConfirmed ? `${user.age} years` : 'Age not confirmed'}</Text>
           <Text style={styles.locationLine}>
             <Ionicons name="location" size={12} color="#F8C6D7" /> {displayLocation}
           </Text>
+          {typeof user.latitude === 'number' && typeof user.longitude === 'number' && <Text style={styles.locationLine}>{user.latitude.toFixed(5)}, {user.longitude.toFixed(5)}</Text>}
           <Text style={styles.bio}>{user.about || 'Your next good conversation is one tap away.'}</Text>
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Find a random chat" onPress={onFindMatch} style={styles.matchButton} activeOpacity={0.85}>
             <Ionicons name="shuffle" size={21} color={palette.coral} />
@@ -184,6 +229,7 @@ export default function ProfileScreen({
           </TouchableOpacity>
         </LinearGradient>
 
+        <ProfileCompletion user={user} onComplete={openEditor} />
         <View style={styles.stats}>
           <TouchableOpacity onPress={onOpenWallet} style={styles.stat}>
             <View style={[styles.statIcon, { backgroundColor: palette.goldSoft }]}>
@@ -226,7 +272,7 @@ export default function ProfileScreen({
             )}
           </TouchableOpacity>
 
-          <TouchableOpacity onPress={onOpenCreatorMailbox} style={[styles.mailCard, styles.creatorMailCard]} activeOpacity={0.84}>
+          {user.appMode === 'creator' && <TouchableOpacity onPress={onOpenCreatorMailbox} style={[styles.mailCard, styles.creatorMailCard]} activeOpacity={0.84}>
             <View style={[styles.mailIcon, { backgroundColor: palette.violetSoft }]}>
               <Ionicons name="sparkles" size={20} color={palette.violet} />
             </View>
@@ -237,14 +283,14 @@ export default function ProfileScreen({
                 <Text style={styles.mailBadgeText}>{unreadCreatorMail} new</Text>
               </View>
             )}
-          </TouchableOpacity>
+          </TouchableOpacity>}
         </View>
 
         {/* Quick Links */}
         <Text style={styles.sectionTitle}>Wallet, Safety & Help</Text>
         <View style={styles.menuCard}>
           <ProfileRow icon="wallet-outline" title="Coins, Vouchers & Trade" sub={`Balance: ${user.coins ?? 0} Coins (₹${user.coins ?? 0})`} onPress={onOpenWallet} />
-          <ProfileRow icon="sparkles-outline" title="Creator Hub & Withdrawals" sub={user.isCreator ? 'Approved Creator account' : 'Apply to verify & earn Coins'} onPress={onOpenCreator} />
+          {user.appMode === 'creator' && <ProfileRow icon="sparkles-outline" title="Creator Hub & Withdrawals" sub={user.isCreator ? 'Approved Creator account' : 'Apply to verify & earn Coins'} onPress={onOpenCreator} />}
           <ProfileRow icon="ban-outline" title="Blocked Users" sub="View & unblock blocked accounts" onPress={onOpenBlocked} />
           <ProfileRow icon="help-circle-outline" title="FAQs & Help Center" sub="Calls, safety, Premium & Coins guide" onPress={onOpenFaq} last />
         </View>
@@ -275,6 +321,23 @@ export default function ProfileScreen({
         <Text style={styles.privacy}>Your portrait is an illustration. No photo is required to meet people on Bloom.</Text>
       </ScrollView>
 
+      <Modal visible={pictureOpen} transparent animationType="slide" onRequestClose={() => { if (!uploading) setPictureOpen(false); }}>
+        <View style={[styles.modalShade, { justifyContent: 'center', padding: 20 }]}>
+          <View style={{ backgroundColor: palette.canvas, padding: 20, borderRadius: 24, maxWidth: 420, width: '100%', alignSelf: 'center', gap: 14 }}>
+            <Text style={styles.editTitle}>Profile picture</Text>
+            <Text style={{ color: palette.inkSoft }}>Change Avatar</Text>
+            <View style={{ flexDirection: 'row', gap: 12 }}>
+              {Array.from({ length: user.gender === 'Other' ? 1 : 2 }, (_, index) => `bloom-avatar://${user.gender.toLowerCase()}/${index}`).map(avatar => <TouchableOpacity disabled={uploading} key={avatar} accessibilityLabel={`Select avatar ${avatar.endsWith('/1') ? 2 : 1}`} accessibilityState={{ selected: picture === avatar }} onPress={() => setPicture(avatar)} style={{ borderWidth: 2, borderColor: picture === avatar ? palette.coral : palette.line, borderRadius: 40 }}><PersonAvatar avatar={avatar} gender={user.gender} style={{ width: 72, height: 72, borderRadius: 36 }} /></TouchableOpacity>)}
+            </View>
+            <TouchableOpacity disabled={uploading} onPress={() => { void choosePhoto(); }}><Text style={{ color: palette.coral, fontWeight: '800' }}>Upload Your Own DP</Text></TouchableOpacity>
+            {picture && <PersonAvatar avatar={picture} gender={user.gender} style={{ width: 100, height: 100, borderRadius: 50, alignSelf: 'center' }} />}
+            {uploading && <><Text style={{ color: palette.inkSoft }}>{progress < 100 ? `Uploading ${progress}%` : 'Saving picture...'}</Text><View style={{ height: 6, backgroundColor: palette.surfaceAlt }}><View style={{ width: `${progress}%`, height: 6, backgroundColor: palette.coral }} /></View></>}
+            {!!pictureError && <Text accessibilityRole="alert" style={{ color: palette.danger }}>{pictureError}</Text>}
+            <TouchableOpacity disabled={!picture || uploading} onPress={() => { void savePicture(); }} style={[styles.saveBtn, (!picture || uploading) && { opacity: 0.5 }]}><Text style={styles.saveBtnText}>{uploading ? 'Saving...' : 'Save picture'}</Text></TouchableOpacity>
+            <TouchableOpacity disabled={uploading} onPress={() => setPictureOpen(false)}><Text style={{ color: palette.inkSoft, textAlign: 'center' }}>Cancel</Text></TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
       {/* Edit Profile & Origin Modal */}
       <Modal visible={editOpen} transparent statusBarTranslucent animationType="slide" onRequestClose={() => setEditOpen(false)}>
         <KeyboardSafeView style={styles.modalShade}>
@@ -288,9 +351,18 @@ export default function ProfileScreen({
               </TouchableOpacity>
             </View>
             <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} style={{ flexShrink: 1 }}>
+              <TouchableOpacity onPress={() => { setEditOpen(false); setPicture(null); setPictureError(''); setPictureOpen(true); }} style={{ paddingVertical: 12 }}>
+                <Text style={{ color: palette.coral, fontWeight: '800' }}>Choose profile picture</Text>
+              </TouchableOpacity>
               <Text style={styles.fieldLabel}>DISPLAY NAME</Text>
               <TextInput value={name} onChangeText={setName} maxLength={24} style={styles.fieldInput} />
 
+              <Text style={styles.fieldLabel}>ACTUAL AGE</Text>
+              <TextInput accessibilityLabel="Actual age" value={age} onChangeText={value => { setAge(value.replace(/[^0-9]/g, '')); setConfirmAge(false); }} placeholder="18" placeholderTextColor={palette.inkMuted} keyboardType="number-pad" maxLength={3} style={styles.fieldInput} />
+              <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: confirmAge }} onPress={() => { if (age) setConfirmAge(!confirmAge); }} style={styles.consentRow}>
+                <Ionicons name={confirmAge ? 'checkbox' : 'square-outline'} size={22} color={palette.coral} />
+                <Text style={{ color: palette.inkSoft, flex: 1 }}>I confirm this is my actual age (18 or older).</Text>
+              </TouchableOpacity>
               <Text style={styles.fieldLabel}>ABOUT YOU</Text>
               <TextInput value={about} onChangeText={setAbout} maxLength={280} multiline style={[styles.fieldInput, { minHeight: 72, textAlignVertical: 'top', paddingTop: 10 }]} />
 
@@ -316,7 +388,7 @@ export default function ProfileScreen({
                       onPress={() => {
                         setOriginCountry(opt.name);
                         setOriginCode(opt.code);
-                        if (!city) setCity(opt.defaultCity);
+
                       }}
                       style={[styles.countryPill, active && styles.countryPillActive]}
                     >
@@ -333,13 +405,13 @@ export default function ProfileScreen({
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.consentTitle}>Allow exact location for Premium members</Text>
-                  <Text style={styles.consentSub}>Free users always see only an approximate 2–3 km radius.</Text>
+                  <Text style={styles.consentSub}>Manage who can view your location details.</Text>
                 </View>
               </TouchableOpacity>
 
               <Text style={styles.fieldLabel}>INTERESTS ({interests.length}/8)</Text>
               <View style={styles.interests}>
-                {INTEREST_PRESETS.map((tag) => {
+                {Array.from(new Set([...INTEREST_PRESETS, ...interests])).map((tag) => {
                   const active = interests.includes(tag);
                   return (
                     <TouchableOpacity key={tag} onPress={() => toggleInterest(tag)} style={[styles.interest, active && styles.interestActive]}>
@@ -347,6 +419,10 @@ export default function ProfileScreen({
                     </TouchableOpacity>
                   );
                 })}
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                <TextInput accessibilityLabel="Add interest" value={customInterest} onChangeText={setCustomInterest} maxLength={30} placeholder="Your interest" style={[styles.fieldInput, { flex: 1 }]} />
+                <TouchableOpacity disabled={!customInterest.trim() || interests.length >= 8} onPress={() => { const tag = customInterest.trim(); if (tag && !interests.some(item => item.toLowerCase() === tag.toLowerCase())) setInterests([...interests, tag]); setCustomInterest(''); }} style={styles.gpsSmallBtn}><Text style={styles.gpsSmallText}>Add</Text></TouchableOpacity>
               </View>
             </ScrollView>
 

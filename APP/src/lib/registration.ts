@@ -24,5 +24,5 @@ export async function saveGenderDoNotAsk(doNotAsk: boolean) {
 }
 
 export async function clearRegistration() {
-  await AsyncStorage.multiRemove([GENDER_KEY, DO_NOT_ASK_GENDER_KEY]);
+  await AsyncStorage.multiRemove([GENDER_KEY, DO_NOT_ASK_GENDER_KEY, 'bloom.legal.accepted', 'bloom.privacy.capture_guard.v1']);
 }

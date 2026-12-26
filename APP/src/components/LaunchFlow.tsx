@@ -45,7 +45,6 @@ export default function LaunchFlow({
   const [terms, setTerms] = useState(false);
   const [privacy, setPrivacy] = useState(false);
   const [gender, setGender] = useState<RegisteredGender | null>(initialGender);
-  const [doNotAsk, setDoNotAsk] = useState(false);
   const [submittingGender, setSubmittingGender] = useState(false);
   const [submittingTerms, setSubmittingTerms] = useState(false);
   const [legalSection, setLegalSection] = useState<LegalSection | null>(null);
@@ -60,7 +59,6 @@ export default function LaunchFlow({
     }
     if (step === 'gender') {
       setGender(initialGender ?? null);
-      setDoNotAsk(false);
       setSubmittingGender(false);
     }
   }, [step, initialGender]);
@@ -135,13 +133,13 @@ export default function LaunchFlow({
 
             {step === 'gender' && (
               <ScrollView contentContainerStyle={styles.cardContent} showsVerticalScrollIndicator={false}>
-                <StepPill value={returningUser ? 'WELCOME BACK' : 'LAST STEP'} />
+                <StepPill value={returningUser ? 'WELCOME BACK' : 'YOUR PROFILE'} />
                 <View style={[styles.heroIcon, { backgroundColor: palette.violetSoft }]}>
                   <Ionicons name="people" size={30} color={palette.violet} />
                 </View>
                 <Text style={styles.title}>How do you identify?</Text>
                 <Text style={styles.body}>
-                  Select Male or Female to continue. Tick "Do not ask again" below if you want Bloom to remember this automatically on future launches.
+                  Select your gender to continue. Bloom remembers your selection.
                 </Text>
                 <View style={styles.genderRow}>
                   {(['Man', 'Woman'] as const).map((item) => {
@@ -173,24 +171,6 @@ export default function LaunchFlow({
                   })}
                 </View>
 
-                {/* Do Not Ask Again Checkbox */}
-                <TouchableOpacity
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: doNotAsk }}
-                  accessibilityLabel="Do not ask again"
-                  onPress={() => setDoNotAsk(!doNotAsk)}
-                  activeOpacity={0.8}
-                  style={[styles.doNotAskRow, doNotAsk && styles.doNotAskRowActive]}
-                >
-                  <View style={[styles.checkbox, doNotAsk && styles.checkboxActive]}>
-                    {doNotAsk && <Ionicons name="checkmark" size={15} color="#FFF" />}
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.doNotAskTitle}>Do not ask again</Text>
-                    <Text style={styles.doNotAskSub}>Remember my Male / Female selection and skip this step next time I open Bloom.</Text>
-                  </View>
-                </TouchableOpacity>
-
                 <View style={styles.infoRow}>
                   <Ionicons name="lock-closed" size={17} color={palette.mint} />
                   <Text style={styles.infoText}>Your illustrated avatar and private Bloom ID keep personal details separate.</Text>
@@ -203,7 +183,7 @@ export default function LaunchFlow({
                   onPress={() => {
                     if (!gender) return;
                     setSubmittingGender(true);
-                    void onGenderSelected(gender, doNotAsk).finally(() => setSubmittingGender(false));
+                    void onGenderSelected(gender, true).finally(() => setSubmittingGender(false));
                   }}
                 />
               </ScrollView>

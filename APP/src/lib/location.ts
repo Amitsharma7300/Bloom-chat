@@ -58,16 +58,16 @@ export async function detectCurrentLocation(): Promise<DetectedLocation> {
   if (Platform.OS === 'web') {
     if (typeof navigator !== 'undefined' && navigator.geolocation) {
       const coords = await new Promise<GeolocationCoordinates>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition((pos) => resolve(pos.coords), reject, { timeout: 10000 });
+        navigator.geolocation.getCurrentPosition((pos) => resolve(pos.coords), reject, { timeout: 15000, enableHighAccuracy: true, maximumAge: 30000 });
       });
       return {
         latitude: coords.latitude,
         longitude: coords.longitude,
-        city: 'Detected City',
-        area: 'Current Area',
-        country: 'India',
-        countryCode: 'IN',
-        flag: '🇮🇳',
+        city: 'Private',
+        area: '',
+        country: 'Private',
+        countryCode: '',
+        flag: String.fromCodePoint(0x1F30D),
       };
     }
     throw new Error('Location is unavailable in this browser. Choose a city manually.');
@@ -75,13 +75,14 @@ export async function detectCurrentLocation(): Promise<DetectedLocation> {
 
   // Lazy load expo-location so web/non-linked environments never crash
   const Location = require('expo-location') as typeof import('expo-location');
-  const { status } = await Location.requestForegroundPermissionsAsync();
-  if (status !== 'granted') {
+  const existing = await Location.getForegroundPermissionsAsync();
+  const permission = existing.granted || !existing.canAskAgain ? existing : await Location.requestForegroundPermissionsAsync();
+  if (!permission.granted) {
     throw new Error('Location permission was denied. Enable location access or choose your city manually.');
   }
 
   const position = await Location.getCurrentPositionAsync({
-    accuracy: Location.Accuracy.Balanced,
+    accuracy: Location.Accuracy.High,
   });
 
   let city = 'Unknown City';

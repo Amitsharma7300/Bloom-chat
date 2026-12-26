@@ -1,3 +1,4 @@
+import { useCreatorMode } from '../components/ThemedPrimitives';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Modal, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -45,6 +46,7 @@ export default function NearbyScreen({
   onCoinsSent,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const creatorMode = useCreatorMode();
   const [radiusKm, setRadiusKm] = useState<number>(0);
   const [gender, setGender] = useState<'All' | 'Woman' | 'Man'>('All');
   const [people, setPeople] = useState<Partner[]>([]);
@@ -141,12 +143,12 @@ export default function NearbyScreen({
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.locTitle}>
-                {hasLocation ? `${myFlag} ${user.city}, ${user.country}` : 'Set your location to find people nearby'}
+                {hasLocation ? `${myFlag} ${user.locationLabel || `${user.area ? `${user.area}, ` : ''}${user.city}, ${user.country}`}` : 'Set your location to find people nearby'}
               </Text>
               <Text style={styles.locSub}>
                 {premium
                   ? 'Bloom Premium active · Viewing exact distances & areas (where consented).'
-                  : 'Free mode shows approximate locations within a 2–3 km radius for privacy.'}
+                  : 'Find people around you.'}
               </Text>
             </View>
           </View>
@@ -232,7 +234,7 @@ export default function NearbyScreen({
                     <Ionicons name="location" size={10} color="#54E3B6" />
                     <Text style={styles.distText} numberOfLines={1}>{person.distanceLabel || `${person.city}`}</Text>
                   </View>
-                  {person.isCreator && (
+                  {creatorMode && person.isCreator && (
                     <View style={styles.creatorTag}>
                       <Ionicons name="sparkles" size={10} color="#FFF" />
                     </View>

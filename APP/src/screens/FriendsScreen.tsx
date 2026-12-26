@@ -21,6 +21,7 @@ interface Props {
   initialView?: 'Chats' | 'Requests';
   people?: Partner[];
   requests?: Partner[];
+  sentRequests?: Partner[];
   conversations?: ConversationSummary[];
   onAcceptRequest?: (person: Partner) => void;
   onDeclineRequest?: (person: Partner) => void;
@@ -49,6 +50,7 @@ export default function FriendsScreen({
   initialView = 'Chats',
   people = [],
   requests = [],
+  sentRequests = [],
   conversations = [],
   onAcceptRequest,
   onDeclineRequest,
@@ -57,6 +59,7 @@ export default function FriendsScreen({
   const insets = useSafeAreaInsets();
   const [view, setView] = useState<'Chats' | 'Friends' | 'Requests'>(initialView);
   const [query, setQuery] = useState('');
+  const [requestTab, setRequestTab] = useState<'Received' | 'Sent'>('Received');
   const [selectedProfile, setSelectedProfile] = useState<Partner | null>(null);
   const search = query.trim().toLowerCase();
   const conversationByFriend = new Map(conversations.map((item) => [item.partner.id, item]));
@@ -68,9 +71,9 @@ export default function FriendsScreen({
     })
     .sort((a, b) => (b.updatedAt ? new Date(b.updatedAt).getTime() : 0) - (a.updatedAt ? new Date(a.updatedAt).getTime() : 0));
   const shown = people.filter((person) => person.name.toLowerCase().includes(search));
-  const shownRequests = requests.filter((person) => person.name.toLowerCase().includes(search));
-  const emptyTitle = view === 'Chats' ? 'No chats yet' : 'No friend requests';
-  const emptyText = view === 'Chats' ? 'Accept a friend request to keep a conversation here.' : 'New requests will appear here when someone adds you.';
+  const shownRequests = (requestTab === 'Sent' ? sentRequests : requests).filter((person) => person.name.toLowerCase().includes(search));
+  const emptyTitle = search ? 'No results' : view === 'Chats' ? 'No chats yet' : requestTab === 'Sent' ? 'No sent requests' : 'No received requests';
+  const emptyText = search ? 'Try a different name.' : view === 'Chats' ? 'Accept a friend request to keep a conversation here.' : requestTab === 'Sent' ? 'Requests you send will appear here until they are accepted.' : 'New requests will appear here when someone adds you.';
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top + 14 }]}>
@@ -108,6 +111,16 @@ export default function FriendsScreen({
           </TouchableOpacity>
         ))}
       </View>
+
+      {view === 'Requests' && <View accessibilityRole="tablist" style={styles.requestTabs}>
+        {(['Received', 'Sent'] as const).map(tab => (
+          <TouchableOpacity key={tab} accessibilityRole="tab" accessibilityLabel={`${tab} requests`} accessibilityState={{ selected: requestTab === tab }} onPress={() => setRequestTab(tab)} style={[styles.requestTab, requestTab === tab && styles.tabActive]}>
+            <Ionicons name={tab === 'Sent' ? 'paper-plane-outline' : 'download-outline'} size={15} color={requestTab === tab ? palette.coral : palette.inkMuted} />
+            <Text style={[styles.tabText, requestTab === tab && styles.tabTextActive]}>{tab}</Text>
+            <Text style={styles.requestCount}>{tab === 'Sent' ? sentRequests.length : requests.length}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>}
 
       <View style={styles.search}>
         <Ionicons name="search" size={18} color={palette.inkMuted} />
@@ -174,14 +187,16 @@ export default function FriendsScreen({
             </TouchableOpacity>
             <TouchableOpacity onPress={() => setSelectedProfile(person)} style={{ flex: 1 }}>
               <Text style={styles.personName}>{person.name} {person.originFlag || person.flag}</Text>
-              <Text style={styles.requestMeta}>Wants to be friends · Tap to view profile</Text>
+              <Text style={styles.requestMeta}>{requestTab === 'Sent' ? 'Request sent · Pending' : 'Wants to be friends · Tap to view profile'}</Text>
             </TouchableOpacity>
-            <TouchableOpacity accessibilityLabel={`Decline ${person.name}`} onPress={() => onDeclineRequest?.(person)} style={styles.decline}>
-              <Ionicons name="close" size={18} color={palette.inkMuted} />
-            </TouchableOpacity>
-            <TouchableOpacity accessibilityLabel={`Accept ${person.name}`} onPress={() => onAcceptRequest?.(person)} style={styles.accept}>
-              <Ionicons name="checkmark" size={18} color="#FFFFFF" />
-            </TouchableOpacity>
+            {requestTab === 'Received' ? <>
+              <TouchableOpacity accessibilityLabel={`Decline ${person.name}`} onPress={() => onDeclineRequest?.(person)} style={styles.decline}>
+                <Ionicons name="close" size={18} color={palette.inkMuted} />
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityLabel={`Accept ${person.name}`} onPress={() => onAcceptRequest?.(person)} style={styles.accept}>
+                <Ionicons name="checkmark" size={18} color="#FFFFFF" />
+              </TouchableOpacity>
+            </> : <Ionicons name="time-outline" size={20} color={palette.inkMuted} />}
           </View>
         ))}
 
@@ -201,6 +216,7 @@ export default function FriendsScreen({
         visible={selectedProfile !== null}
         premium={premium}
         isFriend={selectedProfile ? people.some((f) => f.id === selectedProfile.id) : false}
+        friendPending={selectedProfile ? sentRequests.some(person => person.id === selectedProfile.id) : false}
         onClose={() => setSelectedProfile(null)}
         onAddFriend={onAddFriend}
         onOpenChat={onOpenChat}
@@ -226,6 +242,9 @@ const styles = StyleSheet.create({
   tabActive: { backgroundColor: '#FFFFFF' },
   tabText: { color: palette.inkMuted, fontSize: 10.5, fontWeight: '800' },
   tabTextActive: { color: palette.ink },
+  requestTabs: { marginHorizontal: 18, marginTop: 10, padding: 3, borderRadius: 16, backgroundColor: palette.surfaceAlt, flexDirection: 'row', gap: 4 },
+  requestTab: { flex: 1, minHeight: 34, borderRadius: 13, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
+  requestCount: { color: palette.inkMuted, fontSize: 10, fontWeight: '800' },
   requestBadge: { minWidth: 17, height: 17, borderRadius: 9, backgroundColor: palette.coral, alignItems: 'center', justifyContent: 'center' },
   requestBadgeText: { color: '#FFFFFF', fontSize: 8, fontWeight: '900' },
   search: { marginHorizontal: 18, height: 43, borderRadius: 21, paddingHorizontal: 13, marginTop: 13, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: palette.line },

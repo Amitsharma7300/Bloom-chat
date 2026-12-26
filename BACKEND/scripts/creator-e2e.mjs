@@ -36,6 +36,8 @@ try {
   const cAuth = { authorization: `Bearer ${creator.token}` }; const bAuth = { authorization: `Bearer ${buyer.token}` }; const admin = { 'x-admin-key': adminKey };
   const overview = async (headers) => (await call('/api/v1/creator/overview', 'GET', null, headers)).payload;
   ensure((await overview(cAuth)).wallet.totalCoins === 0, 'Creator wallet should not include free points');
+  ensure((await call('/api/v1/creator/apply', 'POST', { biometricConsent: true }, cAuth)).status === 403, 'Unconfirmed age could apply');
+  ensure((await call('/api/v1/me', 'PATCH', { age: 24, ageConfirmed: true }, cAuth)).status === 200, 'Age confirmation failed');
   ensure((await call('/api/v1/creator/apply', 'POST', { biometricConsent: false }, cAuth)).status === 400, 'Biometric consent was not enforced');
   ensure((await call('/api/v1/creator/apply', 'POST', { biometricConsent: true }, cAuth)).status === 201, 'Application failed');
   ensure((await call('/api/v1/creator/selfie', 'POST', { image: fakePhoto() }, cAuth)).status === 200, 'Selfie verification failed');

@@ -1,3 +1,4 @@
+import { callAccess } from '../lib/callAccess';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Image, Modal, StyleSheet } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
@@ -20,8 +21,6 @@ import type { CallMode, CallRequest, IncomingCall } from '../components/CallOver
 import BloomingMatchOverlay from '../components/BloomingMatchOverlay';
 import type { MatchPreference } from '../components/MatchPreferenceModal';
 
-const AUDIO_CALL_UNLOCK_SECONDS = 60; // 1 minute
-const VIDEO_CALL_UNLOCK_SECONDS = 120; // 2 minutes
 
 const ICEBREAKERS = [
   { emoji: '🌍', text: 'If you could travel anywhere this year, where would you go?' },
@@ -172,13 +171,7 @@ export default function ChatScreen({
     return () => clearInterval(tick);
   }, []);
 
-  const elapsedSeconds = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
-  const audioPaid = directCallUnlocked === 'Voice' || directCallUnlocked === 'Video';
-  const videoPaid = directCallUnlocked === 'Video';
-  const audioRemaining = premium || audioPaid ? 0 : Math.max(0, AUDIO_CALL_UNLOCK_SECONDS - elapsedSeconds);
-  const videoRemaining = premium || videoPaid ? 0 : Math.max(0, VIDEO_CALL_UNLOCK_SECONDS - elapsedSeconds);
-  const audioUnlocked = premium || audioPaid || audioRemaining === 0;
-  const videoUnlocked = premium || videoPaid || videoRemaining === 0;
+  const { elapsedSeconds, audioRemaining, videoRemaining, audioUnlocked, videoUnlocked } = callAccess(startedAtMs, premium, directCallUnlocked, nowMs);
 
   // Trigger immediate call when launched from profile Audio/Video Call action
   useEffect(() => {
@@ -236,7 +229,7 @@ export default function ChatScreen({
           current.map((item) => (item.id === event.messageId ? { ...item, viewedAt: event.at } : item))
         );
       }
-      if (event.type === 'call.locked' && event.conversationId === conversationId) {
+      if (event.type === 'call.locked' && event.conversationId === conversationId && event.action !== 'renegotiation') {
         setCallRequest(null);
         Alert.alert(
           event.mode === 'Video' ? 'Video Call Locked' : 'Audio Call Locked',
@@ -844,6 +837,9 @@ export default function ChatScreen({
       />
 
       <CallOverlay
+        conversationStartedAtMs={startedAtMs}
+        premium={premium}
+        directCallUnlocked={directCallUnlocked}
         conversationId={conversationId}
         currentUserId={currentUserId}
         currentUserAvatar={currentUserAvatar}

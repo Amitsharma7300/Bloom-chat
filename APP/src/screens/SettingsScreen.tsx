@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { ScrollView, Text, TouchableOpacity, View } from '../components/ThemedPrimitives';
 import { Ionicons } from '../components/ThemedPrimitives';
@@ -10,8 +10,10 @@ import { loadGenderDoNotAsk, saveGenderDoNotAsk } from '../lib/registration';
 import { saveScreenProtectionEnabled, useScreenProtectionState } from '../lib/screenProtection';
 
 interface Props {
+  creatorMode?: boolean;
+  onOpenCreatorSetting: (section: 'criteria' | 'restrictions' | 'subscription') => void;
   onBack: () => void;
-  onRestart: () => void;
+  onRestart: () => Promise<void>;
   onOpenProfile: () => void;
   onOpenLiked: () => void;
   onOpenBlocked: () => void;
@@ -24,6 +26,8 @@ interface Props {
 }
 
 export default function SettingsScreen({
+  creatorMode = false,
+  onOpenCreatorSetting,
   onBack,
   onRestart,
   onOpenProfile,
@@ -41,7 +45,26 @@ export default function SettingsScreen({
   const [skipGenderPrompt, setSkipGenderPrompt] = useState(false);
   const [systemOpen, setSystemOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const resetInProgress = useRef(false);
   const screenProtectionOn = useScreenProtectionState();
+
+  const confirmReset = () => {
+    if (resetInProgress.current) return;
+    Alert.alert('Reset anonymous profile?', 'Permanently delete your profile, chats, friends, requests, mail and Creator data. Your coins and Premium access will be lost. The app will close; next time you open it, you will start again. Store subscriptions must be cancelled separately.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete & exit', style: 'destructive', onPress: () => {
+        if (resetInProgress.current) return;
+        resetInProgress.current = true;
+        setResetting(true);
+        void onRestart().catch((error) => {
+          resetInProgress.current = false;
+          setResetting(false);
+          Alert.alert('Reset not completed', error instanceof Error ? error.message : 'Check your connection and try again.');
+        });
+      } },
+    ]);
+  };
 
   useEffect(() => {
     void loadGenderDoNotAsk().then(setSkipGenderPrompt).catch(() => {});
@@ -96,7 +119,7 @@ export default function SettingsScreen({
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>Exact Location Consent</Text>
-              <Text style={styles.rowSubtitle}>Allow Premium members to see exact location (Free stays 2–3 km)</Text>
+              <Text style={styles.rowSubtitle}>Allow Premium members to see your location details</Text>
             </View>
             <View style={[styles.togglePill, locationConsent && styles.togglePillOn]}>
               <Text style={[styles.toggleText, locationConsent && { color: '#FFFFFF' }]}>{locationConsent ? 'ON' : 'OFF'}</Text>
@@ -115,6 +138,15 @@ export default function SettingsScreen({
             </View>
           </TouchableOpacity>
         </View>
+
+        {creatorMode && <>
+          <Text style={styles.sectionTitle}>Creator Settings</Text>
+          <View style={styles.card}>
+            <ActionRow icon="list-outline" title="Criteria" subtitle="View creator requirements" onPress={() => onOpenCreatorSetting('criteria')} />
+            <ActionRow icon="lock-closed-outline" title="Restrictions" subtitle="View creator access and earning rules" onPress={() => onOpenCreatorSetting('restrictions')} />
+            <ActionRow icon="diamond-outline" title="Subscription" subtitle="View your subscription and available options" onPress={() => onOpenCreatorSetting('subscription')} last />
+          </View>
+        </>}
 
         <Text style={styles.sectionTitle}>Legal & Privacy</Text>
         <View style={styles.card}>
@@ -177,11 +209,11 @@ export default function SettingsScreen({
             <Text style={styles.accountBody}>Bloom uses a cartoon avatar and private ID. You do not need to upload a real photo.</Text>
           </View>
         </View>
-        <TouchableOpacity accessibilityRole="button" onPress={onRestart} style={styles.reset}>
+        <TouchableOpacity accessibilityRole="button" disabled={resetting} onPress={confirmReset} style={styles.reset}>
           <Ionicons name="refresh-outline" size={19} color={palette.danger} />
-          <Text style={styles.resetText}>Reset anonymous profile</Text>
+          <Text style={styles.resetText}>{resetting ? 'Deleting profile…' : 'Reset anonymous profile'}</Text>
         </TouchableOpacity>
-        <Text style={styles.resetHint}>Resetting creates a new profile on this device. Previously sent messages may remain visible to other members until the chat expires after 72 hours.</Text>
+        <Text style={styles.resetHint}>Permanently deletes your profile and its data, then closes the app. Open Bloom again to start fresh.</Text>
         <Text style={styles.version}>Bloom 1.1</Text>
 
         {/* Deeply nested Advanced System control (hidden by default) */}

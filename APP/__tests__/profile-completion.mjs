@@ -1,0 +1,16 @@
+﻿import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import ts from 'typescript';
+const source = await readFile(new URL('../src/lib/profileCompletion.ts', import.meta.url), 'utf8');
+const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
+const { profileCompletion } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const defaults = { name: 'Generated Name', gender: 'Woman', avatar: 'bloom-avatar://woman/0', age: 18, city: 'Private', country: 'Private', interests: [] };
+assert.equal(profileCompletion(defaults).percent, 10);
+const full = { ...defaults, nameConfirmed: true, pictureSelected: true, ageConfirmed: true, age: 24, city: 'Pune', country: 'India', interests: ['Art'] };
+assert.equal(profileCompletion(full).percent, 100);
+assert.deepEqual(profileCompletion(full).remaining, []);
+for (const [field, value, weight] of [['nameConfirmed', false, 10], ['gender', '', 10], ['pictureSelected', false, 20], ['ageConfirmed', false, 20], ['age', 17, 20], ['city', 'Unknown City', 20], ['interests', [], 20]]) assert.equal(profileCompletion({ ...full, [field]: value }).percent, 100 - weight, field);
+assert.equal(profileCompletion({ ...full, avatar: 'data:image/png;base64,photo' }).percent, 100);
+assert.equal(profileCompletion({ ...full, age: 121 }).percent, 80);
+assert.equal(profileCompletion({ ...full, name: ' ' }).percent, 90);
+console.log('Profile completion: defaults, all weights, missing requirements, and picture equivalence passed.');

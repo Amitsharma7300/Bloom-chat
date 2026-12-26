@@ -1,3 +1,4 @@
+import { useCreatorMode } from '../components/ThemedPrimitives';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { ScrollView, Text, TouchableOpacity, View } from '../components/ThemedPrimitives';
@@ -180,6 +181,7 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
   onCoinsSent?: () => void;
 }) {
   const insets = useSafeAreaInsets();
+  const creatorMode = useCreatorMode();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedProfile, setSelectedProfile] = useState<Partner | null>(null);
@@ -206,7 +208,7 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [creatorMode]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -216,6 +218,7 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
     onAllRead?.();
   };
 
+  const visibleItems = items.filter(item => creatorMode || item.kind !== 'creator_mail');
   return (
     <View style={[styles.notifications, { paddingTop: insets.top + 9 }]}>
       <View style={styles.notificationHeader}>
@@ -233,15 +236,15 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
           <Ionicons name="notifications-outline" size={32} color={palette.coral} />
           <Text style={styles.emptyTitle}>Loading notifications…</Text>
         </View>
-      ) : items.length === 0 ? (
+      ) : visibleItems.length === 0 ? (
         <View style={styles.emptyNotifications}>
           <Ionicons name="notifications-off-outline" size={34} color={palette.coral} />
           <Text style={styles.emptyTitle}>No notifications yet</Text>
-          <Text style={styles.emptyBody}>Friend requests, received mails, Creator mails, Coin transfers, and Dating Card matches will appear here.</Text>
+          <Text style={styles.emptyBody}>Friend requests, messages, Coin transfers, and Dating Card matches will appear here.</Text>
         </View>
       ) : (
         <ScrollView contentContainerStyle={styles.notificationList} showsVerticalScrollIndicator={false}>
-          {items.map((item) => {
+          {visibleItems.map((item) => {
             const meta = notifMeta(item.kind);
             const unread = !item.readAt;
             return (

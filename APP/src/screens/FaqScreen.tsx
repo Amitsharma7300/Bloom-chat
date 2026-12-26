@@ -46,7 +46,7 @@ const FAQ_ITEMS: FaqItem[] = [
     category: 'Premium',
     icon: 'diamond-outline',
     question: 'What are the benefits of a Bloom Premium subscription?',
-    answer: 'Bloom Premium unlocks full Match History to revisit all previous matches, Exact Location visibility on profiles (where users consent, compared to a 2–3 km approximate radius for free accounts), unlimited Male/Female match filters, Super Likes on Daily Dating Cards, and an ad-free experience.',
+    answer: 'Bloom Premium unlocks full Match History to revisit all previous matches, Exact Location visibility on profiles (where users consent), unlimited Male/Female match filters, Super Likes on Daily Dating Cards, and an ad-free experience.',
   },
   {
     id: 'coins-gifting',

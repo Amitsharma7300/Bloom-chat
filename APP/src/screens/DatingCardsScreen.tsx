@@ -1,3 +1,4 @@
+import { useCreatorMode } from '../components/ThemedPrimitives';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Modal, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -35,6 +36,7 @@ export default function DatingCardsScreen({
   onCoinsSent,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const creatorMode = useCreatorMode();
   // Explicitly protect images in the Dating / Like section from screenshots
   useScreenProtection('dating-cards-likes', true);
 
@@ -142,7 +144,7 @@ export default function DatingCardsScreen({
                   <Text style={styles.originLabel}>{current.originCountry || current.country}</Text>
                 </View>
                 <View style={styles.rightPills}>
-                  {current.isCreator && (
+                  {creatorMode && current.isCreator && (
                     <View style={styles.creatorPill}>
                       <Ionicons name="sparkles" size={11} color="#FFF" />
                       <Text style={styles.creatorPillText}>CREATOR</Text>
@@ -162,7 +164,7 @@ export default function DatingCardsScreen({
                 <View style={styles.locationRow}>
                   <Ionicons name="location" size={13} color="#F8C6D7" />
                   <Text style={styles.locationText}>
-                    {current.locationLabel || `${current.city}, ${current.country}`} · {current.distanceLabel || '2–3 km area'}
+                    {current.locationLabel || `${current.city}, ${current.country}`} · {current.distanceLabel || current.city}
                   </Text>
                 </View>
                 {current.about ? <Text style={styles.cardAbout} numberOfLines={2}>{current.about}</Text> : null}

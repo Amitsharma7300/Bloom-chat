@@ -48,6 +48,10 @@ export interface UserProfileDetail extends Partner {
 }
 
 export interface SessionUser extends Partner {
+  ageConfirmed?: boolean;
+  pictureSelected?: boolean;
+  nameConfirmed?: boolean;
+  appMode?: 'user' | 'creator';
   bloomId: string;
   points: number;
   coins?: number;

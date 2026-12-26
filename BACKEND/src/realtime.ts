@@ -37,6 +37,16 @@ export function callUnlockStatus(conversationCreatedAt: string, premiumUser = fa
   };
 }
 
+// Video permission is scoped to a call, including Premium-initiated incoming calls.
+const videoGrants = new Map<string, { callId: string; userA: string; userB: string }>();
+
+function carriesVideo(payload?: Record<string, unknown>) {
+  if (payload?.mode === 'Video') return true;
+  const description = payload?.description as { sdp?: unknown } | undefined;
+  if (typeof description?.sdp !== 'string') return false;
+  return description.sdp.split(/(?=^m=)/m).some(section => /^m=video\s+(?!0(?:\s|$))/.test(section.trim()) && !/^a=inactive\s*$/m.test(section));
+}
+
 const clients = new Map<string, Set<WebSocket>>();
 const activeMatches = new Map<string, string>();
 const waitingMatches = new Map<string, { preference: 'Random' | 'Male' | 'Female'; since: number }>();
@@ -54,6 +64,7 @@ export function reserveMatch(userA: string, userB: string, conversationId: strin
   activeMatches.set(userB, conversationId);
 }
 export function releaseMatch(conversationId: string) {
+  videoGrants.delete(conversationId);
   for (const [userId, activeId] of activeMatches) if (activeId === conversationId) activeMatches.delete(userId);
 }
 
@@ -73,6 +84,7 @@ function addClient(userId: string, socket: WebSocket) {
     sockets.delete(socket);
     if (!sockets.size) {
       clients.delete(userId);
+      for (const [key, grant] of videoGrants) if (grant.userA === userId || grant.userB === userId) videoGrants.delete(key);
       leaveMatchQueue(userId);
       const conversationId = activeMatches.get(userId);
       if (conversationId) {
@@ -98,6 +110,15 @@ export function isUserOnline(userId: string) {
   return (clients.get(userId)?.size ?? 0) > 0;
 }
 
+export function disconnectDeletedUser(userId: string) {
+  leaveMatchQueue(userId);
+  const conversationId = activeMatches.get(userId);
+  if (conversationId) releaseMatch(conversationId);
+  for (const [key, grant] of videoGrants) if (grant.userA === userId || grant.userB === userId) videoGrants.delete(key);
+  for (const socket of clients.get(userId) ?? []) socket.close(4001, 'Profile reset');
+  clients.delete(userId);
+}
+
 function conversationForUser(conversationId: string, userId: string) {
   return db.prepare('SELECT * FROM conversations WHERE id = ? AND ended_at IS NULL AND created_at > ? AND (user_a = ? OR user_b = ?)').get(conversationId, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), userId, userId) as { id: string; user_a: string; user_b: string; created_at: string } | undefined;
 }
@@ -112,27 +133,35 @@ export function attachRealtime(server: Server) {
     socket.send(JSON.stringify({ type: 'connected', userId: user.id, at: now() }));
 
     socket.on('message', (raw) => {
+      if (!userFromToken(url.searchParams.get('token'))) return socket.close(4001, 'Unauthorized');
       try {
         const event = JSON.parse(raw.toString()) as { type?: string; conversationId?: string; targetUserId?: string; payload?: Record<string, unknown> };
-        const isCallEvent = Boolean(event.type?.startsWith('call.'));
+        const isCallEvent = ['call.invite', 'call.accepted', 'call.offer', 'call.answer', 'call.ice', 'call.end', 'call.declined', 'call.busy'].includes(event.type ?? '');
         const isTypingEvent = event.type === 'typing.start' || event.type === 'typing.stop';
         if ((!isCallEvent && !isTypingEvent) || !event.conversationId || !event.targetUserId) return;
         const conversation = conversationForUser(event.conversationId, user.id);
         if (!conversation || ![conversation.user_a, conversation.user_b].includes(event.targetUserId)) return;
 
-        // Enforce 3-minute audio call and 5-minute video call unlock on call.invite for free users.
+        // Enforce independent 1-minute audio and 2-minute video unlocks on invitations and renegotiations.
         // Active Premium subscribers can initiate audio and video calls immediately without waiting.
         const enforceCallWait = process.env.NODE_ENV !== 'test' || process.env.ENFORCE_CALL_WAIT === 'true';
-        if (event.type === 'call.invite' && enforceCallWait) {
+        const callId = typeof event.payload?.callId === 'string' ? event.payload.callId : '';
+        const mediaEvent = event.type === 'call.offer' || event.type === 'call.answer';
+        const video = carriesVideo(event.payload);
+        const grant = videoGrants.get(conversation.id);
+        const grantedVideo = mediaEvent && grant?.callId === callId;
+        if ((event.type === 'call.invite' || (mediaEvent && video && !grantedVideo)) && enforceCallWait) {
           const freshCaller = (db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as UserRow | undefined) ?? user;
           const callerIsPremium = isPremium(freshCaller);
           const unlocks = callUnlockStatus(conversation.created_at, callerIsPremium, user.id);
-          const mode = event.payload?.mode === 'Video' ? 'Video' : 'Voice';
+          const mode = video ? 'Video' : 'Voice';
           if (mode === 'Video' && !unlocks.videoUnlocked) {
             socket.send(JSON.stringify({
               type: 'call.locked',
               conversationId: event.conversationId,
               mode: 'Video',
+              callId,
+              action: mediaEvent ? 'renegotiation' : 'invite',
               remainingSeconds: unlocks.videoRemainingSeconds,
               premiumRequiredForImmediate: true,
               error: `Video calls unlock after 2 minutes of chatting (${unlocks.videoRemainingSeconds}s left), or upgrade to Premium to call immediately.`,
@@ -145,6 +174,8 @@ export function attachRealtime(server: Server) {
               type: 'call.locked',
               conversationId: event.conversationId,
               mode: 'Voice',
+              callId,
+              action: mediaEvent ? 'renegotiation' : 'invite',
               remainingSeconds: unlocks.audioRemainingSeconds,
               premiumRequiredForImmediate: true,
               error: `Audio calls unlock after 1 minute of chatting (${unlocks.audioRemainingSeconds}s left), or upgrade to Premium to call immediately.`,
@@ -153,6 +184,10 @@ export function attachRealtime(server: Server) {
             return;
           }
         }
+
+        if (event.type === 'call.invite') videoGrants.delete(conversation.id);
+        if ((event.type === 'call.invite' || mediaEvent) && video && callId) videoGrants.set(conversation.id, { callId, userA: conversation.user_a, userB: conversation.user_b });
+        if (['call.end', 'call.declined', 'call.busy'].includes(event.type ?? '') && grant?.callId === callId) videoGrants.delete(conversation.id);
 
         publishToUser(event.targetUserId, { type: event.type, conversationId: event.conversationId, fromUserId: user.id, payload: event.payload, at: now() });
       } catch {

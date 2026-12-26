@@ -6,6 +6,9 @@ export interface IncomingCall { callId: string; mode: CallMode; }
 
 export interface CallOverlayProps {
   conversationId: string;
+  conversationStartedAtMs: number;
+  premium: boolean;
+  directCallUnlocked?: CallMode | null;
   currentUserId: string;
   currentUserAvatar?: string;
   currentUserGender?: Gender;

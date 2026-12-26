@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { authenticate, type AuthenticatedRequest } from './auth.js';
 import { CHAT_LIFETIME_MS, db, id, now, tokenHash } from './database.js';
 import { createNotification, isApprovedCreator, isPremium, privateUser, publicUser, resolveCountryMeta, type UserRow } from './domain.js';
-import { callUnlockStatus, createMessage, expireChats, isMatching, isUserOnline, leaveMatchQueue, matchingConversation, publishToUser, queueMatch, releaseMatch, reserveMatch, waitingUsers } from './realtime.js';
+import { callUnlockStatus, createMessage, disconnectDeletedUser, expireChats, isMatching, isUserOnline, leaveMatchQueue, matchingConversation, publishToUser, queueMatch, releaseMatch, reserveMatch, waitingUsers } from './realtime.js';
 import { adAccessForMatch, advertisingApi, clearAdStateOnPremium, recordCompletedConversation } from './advertising.js';
 import { coinBillingApi, coinsApi, creatorApi } from './creator.js';
 
@@ -93,8 +93,8 @@ api.post('/sessions', (request, response) => {
   const bloomId = newBloomId();
   const name = body.name ?? newDisplayName();
   const avatar = `bloom-avatar://${body.gender.toLowerCase()}/${body.gender === 'Other' ? 0 : Number.parseInt(userId.slice(-1), 16) % 2}`;
-  db.prepare(`INSERT INTO users (id, token_hash, bloom_id, name, avatar, gender, interests, points, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, '[]', 120, ?, ?)`)
-    .run(userId, tokenHash(rawToken), bloomId, name, avatar, body.gender, timestamp, timestamp);
+  db.prepare(`INSERT INTO users (id, token_hash, bloom_id, name, avatar, gender, interests, points, created_at, updated_at, name_confirmed) VALUES (?, ?, ?, ?, ?, ?, '[]', 120, ?, ?, ?)`)
+    .run(userId, tokenHash(rawToken), bloomId, name, avatar, body.gender, timestamp, timestamp, Number(Boolean(body.name)));
   response.status(201).json({ token: rawToken, user: privateUser(refreshUser(userId)) });
 });
 
@@ -130,6 +130,35 @@ api.use('/creator', creatorApi);
 api.use('/coins', coinsApi);
 
 api.get('/me', (request, response) => response.json({ user: privateUser(auth(request)) }));
+api.delete('/me', (request, response) => {
+  if (!parse(z.object({ confirmation: z.literal('RESET_ANONYMOUS_PROFILE') }).strict(), request.body, response)) return;
+  const userId = auth(request).id;
+  const conversations = db.prepare('SELECT id, user_a, user_b FROM conversations WHERE user_a=? OR user_b=?').all(userId, userId) as { id: string; user_a: string; user_b: string }[];
+  const peers = db.prepare(`SELECT friend_id AS id FROM friends WHERE user_id=?
+    UNION SELECT sender_id FROM friend_requests WHERE receiver_id=?
+    UNION SELECT receiver_id FROM friend_requests WHERE sender_id=?`).all(userId, userId, userId) as { id: string }[];
+  db.transaction(() => {
+    // These records use SET NULL or have no foreign key; remove identifying content before cascades.
+    db.prepare('DELETE FROM notifications WHERE actor_id=?').run(userId);
+    db.prepare(`DELETE FROM creator_admin_events WHERE
+      (entity_type='application' AND entity_id IN (SELECT id FROM creator_applications WHERE user_id=?)) OR
+      (entity_type='withdrawal' AND entity_id IN (SELECT id FROM creator_withdrawals WHERE user_id=?))`).run(userId, userId);
+    db.prepare('DELETE FROM coin_vouchers WHERE creator_user_id=?').run(userId);
+    db.prepare("UPDATE coin_transactions SET note='', reference_id=NULL WHERE related_user_id=?").run(userId);
+    // Foreign keys remove the profile, chats/media, relationships, mail, wallet and creator data atomically.
+    db.prepare('DELETE FROM users WHERE id=?').run(userId);
+  })();
+  disconnectDeletedUser(userId);
+  const affected = new Set(peers.map(peer => peer.id));
+  for (const conversation of conversations) {
+    releaseMatch(conversation.id);
+    const peerId = conversation.user_a === userId ? conversation.user_b : conversation.user_a;
+    affected.add(peerId);
+    publishToUser(peerId, { type: 'conversation.expired', conversationId: conversation.id, at: now() });
+  }
+  for (const peerId of affected) publishToUser(peerId, { type: 'friend.data.changed', partnerId: userId, at: now() });
+  response.status(204).end();
+});
 api.patch('/me/preferences', (request, response) => {
   const body = parse(z.object({ theme: z.enum(['light', 'dark']).optional(), fontScale: z.number().min(0.8).max(1.5).optional() }).refine((value) => value.theme !== undefined || value.fontScale !== undefined), request.body, response);
   if (!body) return;
@@ -181,8 +210,37 @@ api.get('/rtc/ice-servers', (request, response) => {
   response.json({ iceServers });
 });
 
+api.patch('/me/mode', (request, response) => {
+  const body = parse(z.object({ mode: z.enum(['user', 'creator']) }), request.body, response);
+  if (!body) return;
+  const user = auth(request);
+  // This preference exposes application tools only; it never grants creator approval.
+  db.prepare('UPDATE users SET app_mode=?, updated_at=? WHERE id=?').run(body.mode, now(), user.id);
+  response.json({ user: privateUser(refreshUser(user.id)) });
+});
+
+api.patch('/me/picture', (request, response) => {
+  const body = parse(z.object({ picture: z.string().max(2_800_000) }), request.body, response);
+  if (!body) return;
+  const user = auth(request);
+  const avatar = /^bloom-avatar:\/\/(man|woman|other)\/([01])$/.exec(body.picture);
+  if (avatar && (avatar[1] !== user.gender.toLowerCase() || avatar[1] === 'other' && avatar[2] !== '0')) return response.status(400).json({ error: 'Invalid avatar selection' });
+  if (!avatar) {
+    const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(body.picture);
+    if (!match) return response.status(400).json({ error: 'Choose a JPEG, PNG or WebP image' });
+    const bytes = Buffer.from(match[2], 'base64');
+    const signature = bytes.subarray(0, 12).toString('hex');
+    const valid = match[1] === 'image/jpeg' ? signature.startsWith('ffd8ff') : match[1] === 'image/png' ? signature.startsWith('89504e470d0a1a0a') : signature.startsWith('52494646') && bytes.subarray(8,12).toString() === 'WEBP';
+    if (!valid || bytes.length < 32 || bytes.length > 2_000_000) return response.status(400).json({ error: 'Invalid image or image exceeds 2 MB' });
+  }
+  db.prepare('UPDATE users SET avatar=?, picture_selected=1, updated_at=? WHERE id=?').run(body.picture, now(), user.id);
+  response.json({ user: privateUser(refreshUser(user.id)) });
+});
+
 api.patch('/me', (request, response) => {
   const body = parse(z.object({
+    age: z.number().int().min(18).max(120).optional(),
+    ageConfirmed: z.literal(true).optional(),
     name: z.string().trim().min(2).max(24).optional(),
     gender: z.enum(['Man', 'Woman', 'Other']).optional(),
     about: z.string().trim().max(280).optional(),
@@ -200,6 +258,7 @@ api.patch('/me', (request, response) => {
   const user = auth(request);
   const locMeta = resolveCountryMeta(body.country ?? user.country, body.countryCode ?? user.country_code);
   const originMeta = resolveCountryMeta(body.originCountry ?? (user.origin_country || locMeta.country), body.originCountryCode ?? (user.origin_country_code || locMeta.countryCode));
+  if ((body.age !== undefined || body.ageConfirmed) && (body.age === undefined || body.ageConfirmed !== true)) return response.status(400).json({ error: 'Enter and explicitly confirm your actual age (18-120)' });
   const next = {
     name: body.name ?? user.name,
     gender: body.gender ?? user.gender,
@@ -218,6 +277,7 @@ api.patch('/me', (request, response) => {
   };
   db.prepare('UPDATE users SET name=?, gender=?, about=?, interests=?, city=?, area=?, country=?, country_code=?, flag=?, origin_country=?, origin_country_code=?, origin_flag=?, language=?, location_consent=?, updated_at=? WHERE id=?')
     .run(next.name, next.gender, next.about, next.interests, next.city, next.area, next.country, next.countryCode, next.flag, next.originCountry, next.originCountryCode, next.originFlag, next.language, next.locationConsent, now(), user.id);
+  db.prepare('UPDATE users SET age=?, age_confirmed=?, name_confirmed=? WHERE id=?').run(body.age ?? user.age, body.ageConfirmed ? 1 : user.age_confirmed, body.name !== undefined ? 1 : user.name_confirmed, user.id);
   response.json({ user: privateUser(refreshUser(user.id)) });
 });
 
@@ -485,8 +545,12 @@ api.get('/friends', (request, response) => {
 api.get('/friend-requests', (request, response) => {
   const user = auth(request);
   const incoming = db.prepare('SELECT u.* FROM friend_requests r JOIN users u ON u.id = r.sender_id WHERE r.receiver_id = ? ORDER BY r.created_at DESC').all(user.id) as UserRow[];
-  const outgoing = db.prepare('SELECT receiver_id FROM friend_requests WHERE sender_id = ?').all(user.id) as { receiver_id: string }[];
-  response.json({ incoming: incoming.map((person) => ({ ...publicUser(person, user), online: isUserOnline(person.id) })), outgoing: outgoing.map((row) => row.receiver_id) });
+  const outgoing = db.prepare('SELECT u.* FROM friend_requests r JOIN users u ON u.id = r.receiver_id WHERE r.sender_id = ? ORDER BY r.created_at DESC').all(user.id) as UserRow[];
+  response.json({
+    incoming: incoming.map((person) => ({ ...publicUser(person, user), online: isUserOnline(person.id) })),
+    outgoing: outgoing.map((person) => person.id),
+    outgoingProfiles: outgoing.map((person) => ({ ...publicUser(person, user), online: isUserOnline(person.id) })),
+  });
 });
 
 api.post('/friends/:friendId', (request, response) => {
@@ -581,6 +645,7 @@ api.delete('/blocks/:blockedId', (request, response) => {
 api.get('/mail', (request, response) => {
   const user = auth(request);
   const mailbox = request.query.mailbox === 'creator' ? 'creator' : 'general';
+  if (mailbox === 'creator' && user.app_mode !== 'creator') return response.status(403).json({ error: 'Switch to Creator Mode to open this mailbox', code: 'CREATOR_MODE_REQUIRED' });
   const folder = request.query.folder === 'sent' ? 'sent' : 'inbox';
 
   const rows = folder === 'inbox'
@@ -624,6 +689,7 @@ api.post('/mail', (request, response) => {
   if (body.mailboxType === 'creator' && !isApprovedCreator(recipient)) {
     return response.status(400).json({ error: 'This member does not have an active Creator Mailbox. Use regular Mail instead.' });
   }
+  if (body.mailboxType === 'creator' && sender.app_mode !== 'creator') return response.status(403).json({ error: 'Switch to Creator Mode to send Creator Mail', code: 'CREATOR_MODE_REQUIRED' });
   const mailId = id('ml');
   const timestamp = now();
   db.prepare('INSERT INTO mails (id, sender_id, recipient_id, mailbox_type, subject, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -667,8 +733,8 @@ api.delete('/mail/:mailId', (request, response) => {
 // Notifications
 api.get('/notifications', (request, response) => {
   const user = auth(request);
-  const rows = db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 60').all(user.id) as Record<string, unknown>[];
-  const unreadCount = (db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read_at IS NULL').get(user.id) as { n: number }).n;
+  const rows = db.prepare("SELECT * FROM notifications WHERE user_id=? AND (?=1 OR kind<>'creator_mail') ORDER BY created_at DESC LIMIT 60").all(user.id, Number(user.app_mode === 'creator')) as Record<string, unknown>[];
+  const unreadCount = (db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read_at IS NULL AND (?=1 OR kind<>'creator_mail')").get(user.id, Number(user.app_mode === 'creator')) as { n: number }).n;
   response.json({
     unreadCount,
     notifications: rows.map((row) => ({
@@ -686,7 +752,7 @@ api.get('/notifications', (request, response) => {
 
 api.patch('/notifications/read-all', (request, response) => {
   const user = auth(request);
-  db.prepare('UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE user_id=?').run(now(), user.id);
+  db.prepare("UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE user_id=? AND (?=1 OR kind<>'creator_mail')").run(now(), user.id, Number(user.app_mode === 'creator'));
   response.status(204).end();
 });
 

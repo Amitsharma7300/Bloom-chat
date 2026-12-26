@@ -7,6 +7,7 @@ import BloomLogo from './BloomLogo';
 import { palette, shadow } from '../constants/theme';
 
 export type MenuDestination =
+  | 'content_verification' | 'criteria' | 'kyc' | 'paytm_eligibility' | 'restrictions' | 'subscription'
   | 'dating'
   | 'suggestions'
   | 'mailbox'
@@ -28,35 +29,41 @@ export type MenuDestination =
 interface MenuItem {
   key: MenuDestination;
   title: string;
-  detail: string;
   icon: keyof typeof Ionicons.glyphMap;
-  pro?: boolean;
-  creatorBadge?: boolean;
 }
 
-// Updated Sidebar Menu — exact requested sequence
+// Sidebar menu — exact requested sequence
 const items: MenuItem[] = [
-  { key: 'dating', title: 'Dating Cards', detail: 'Daily refreshed profile suggestions', icon: 'heart-outline' },
-  { key: 'suggestions', title: 'Find a Friend', detail: 'Discover and add new connections', icon: 'person-add-outline' },
-  { key: 'mailbox', title: 'Mail Box', detail: 'General personal messages', icon: 'mail-outline' },
-  { key: 'nearby', title: 'Nearby Friends', detail: 'Discover people around your location', icon: 'location-outline' },
-  { key: 'wallet', title: 'Coins & Vouchers', detail: 'Buy, send, redeem & view ₹ ledger', icon: 'wallet-outline' },
-  { key: 'liked', title: 'Liked', detail: 'Profiles you liked and mutual likes', icon: 'heart-circle-outline' },
-  { key: 'history', title: 'Matching History', detail: 'View all previous matches', icon: 'time-outline', pro: true },
-  { key: 'review', title: 'Review', detail: 'Rate Bloom and share feedback', icon: 'star-outline' },
-  { key: 'creator', title: 'Become a Creator & Earn', detail: 'Verify profile, earn & withdraw Coins', icon: 'sparkles-outline' },
-  { key: 'creator_mailbox', title: 'Creator Mailbox', detail: 'Separate inbox for creator messages', icon: 'mail-unread-outline', creatorBadge: true },
-  { key: 'settings', title: 'Settings', detail: 'Profile, blocked list, FAQs & preferences', icon: 'settings-outline' },
+  { key: 'dating', title: 'Dating Cards', icon: 'heart-outline' },
+  { key: 'suggestions', title: 'Find a Friend', icon: 'person-add-outline' },
+  { key: 'mailbox', title: 'Mailbox', icon: 'mail-outline' },
+  { key: 'nearby', title: 'Nearby Friends', icon: 'location-outline' },
+  { key: 'liked', title: 'Liked', icon: 'heart-circle-outline' },
+  { key: 'history', title: 'Matching History', icon: 'time-outline' },
+  { key: 'review', title: 'Review', icon: 'star-outline' },
+  { key: 'settings', title: 'Settings', icon: 'settings-outline' },
+];
+const creatorItems: MenuItem[] = [
+  { key: 'content_verification', title: 'Content Verification', icon: 'shield-checkmark-outline' },
+  { key: 'kyc', title: 'KYC', icon: 'id-card-outline' },
+  { key: 'wallet', title: 'Wallet', icon: 'wallet-outline' },
+  { key: 'paytm_eligibility', title: 'Paytm Eligibility', icon: 'checkmark-circle-outline' },
 ];
 
 export default function MenuDrawer({
   visible,
+  mode = 'user',
+  switching = false,
+  onModeChange,
   unreadGeneralMail = 0,
   unreadCreatorMail = 0,
   onClose,
   onNavigate,
 }: {
   visible: boolean;
+  mode?: 'user' | 'creator';
+  switching?: boolean;
+  onModeChange: (mode: 'user' | 'creator') => void;
   premium?: boolean;
   points?: number;
   coins?: number;
@@ -67,19 +74,19 @@ export default function MenuDrawer({
 }) {
   const insets = useSafeAreaInsets();
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={[styles.drawer, { paddingTop: insets.top + 14, paddingBottom: insets.bottom + 14 }]}>
+        <View style={[styles.drawer, { paddingTop: insets.top + 20, paddingBottom: insets.bottom + 8 }]}>
           <View style={styles.head}>
             <BloomLogo compact />
-            <TouchableOpacity onPress={onClose} style={styles.close}>
+            <TouchableOpacity accessibilityLabel="Close menu" onPress={onClose} style={styles.close}>
               <Ionicons name="close" size={21} color={palette.ink} />
             </TouchableOpacity>
           </View>
 
           <ScrollView style={styles.scroll} contentContainerStyle={styles.items} showsVerticalScrollIndicator={false}>
-            {items.map((item) => {
-              const unreadCount = item.key === 'mailbox' ? unreadGeneralMail : item.key === 'creator_mailbox' ? unreadCreatorMail : 0;
+            {[...items.filter(item => mode !== 'creator' || (item.key !== 'nearby' && item.key !== 'liked')), ...(mode === 'creator' ? creatorItems : [{ key: 'creator' as const, title: 'Become a Creator and Earn', icon: 'sparkles-outline' as const }])].map((item) => {
+              const unreadCount = item.key === 'mailbox' ? unreadGeneralMail + (mode === 'creator' ? unreadCreatorMail : 0) : 0;
               return (
                 <TouchableOpacity
                   key={item.key}
@@ -87,45 +94,37 @@ export default function MenuDrawer({
                   style={styles.item}
                   activeOpacity={0.75}
                 >
-                  <View style={[styles.itemIcon, item.creatorBadge && styles.creatorIcon, item.pro && styles.proIcon]}>
+                  <View style={styles.itemIcon}>
                     <Ionicons
                       name={item.icon}
                       size={19}
-                      color={item.creatorBadge ? palette.violet : item.pro ? palette.gold : palette.coral}
+                      color={palette.coral}
                     />
                   </View>
-                  <View style={{ flex: 1 }}>
-                    <View style={styles.titleRow}>
-                      <Text style={styles.itemTitle}>{item.title}</Text>
-                      {item.pro && (
-                        <View style={styles.proPill}>
-                          <Ionicons name="diamond" size={9} color="#8F6A21" />
-                          <Text style={styles.proPillText}>PRO</Text>
-                        </View>
-                      )}
-                      {item.creatorBadge && (
-                        <View style={styles.creatorPill}>
-                          <Text style={styles.creatorPillText}>CREATOR</Text>
-                        </View>
-                      )}
-                    </View>
-                    <Text style={styles.itemDetail}>{item.detail}</Text>
+                  <View style={styles.itemLabel}>
+                    <Text style={styles.itemTitle}>{item.title}</Text>
                   </View>
-                  {unreadCount > 0 ? (
-                    <View style={styles.unreadBadge}>
-                      <Text style={styles.unreadText}>{unreadCount}</Text>
+                  <View style={styles.itemTrailing}>
+                    {unreadCount > 0 && (
+                      <View style={styles.unreadBadge}>
+                        <Text style={styles.unreadText}>{unreadCount}</Text>
+                      </View>
+                    )}
+                    <View style={styles.arrowColumn}>
+                      <Ionicons name="chevron-forward" size={17} color={palette.inkMuted} />
                     </View>
-                  ) : (
-                    <Ionicons name="chevron-forward" size={17} color={palette.inkMuted} />
-                  )}
+                  </View>
                 </TouchableOpacity>
               );
             })}
           </ScrollView>
 
-          <View style={styles.safe}>
-            <Ionicons name="shield-checkmark" size={18} color={palette.mint} />
-            <Text style={styles.safeText}>Private community & safety tools are active.</Text>
+          <View style={{ flexDirection: 'row', gap: 6, paddingTop: 8 }}>
+            {(['user', 'creator'] as const).map(value => (
+              <TouchableOpacity key={value} accessibilityRole="button" accessibilityState={{ selected: mode === value, disabled: switching }} disabled={switching} onPress={() => onModeChange(value)} style={{ flex: 1, paddingVertical: 12, borderRadius: 14, alignItems: 'center', backgroundColor: mode === value ? palette.coralSoft : palette.surfaceAlt }}>
+                <Text style={{ color: palette.ink, fontSize: 11, fontWeight: '800' }}>{value === 'user' ? 'User Mode' : 'Creator Mode'}</Text>
+              </TouchableOpacity>
+            ))}
           </View>
         </View>
         <TouchableOpacity style={{ flex: 1 }} onPress={onClose} />
@@ -136,7 +135,7 @@ export default function MenuDrawer({
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(25,8,15,0.6)' },
-  drawer: { width: '85%', maxWidth: 390, backgroundColor: palette.canvas, paddingHorizontal: 16, ...shadow.card },
+  drawer: { width: '76%', maxWidth: 320, height: '100%', alignSelf: 'stretch', backgroundColor: palette.canvas, paddingHorizontal: 14, ...shadow.card },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   close: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF', borderWidth: 1, borderColor: palette.line },
   account: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: palette.goldSoft, borderRadius: 18, padding: 12, marginTop: 14 },
@@ -145,14 +144,16 @@ const styles = StyleSheet.create({
   accountSub: { color: palette.inkMuted, fontSize: 9, marginTop: 2, fontWeight: '700' },
   pro: { backgroundColor: palette.gold, borderRadius: 10, paddingHorizontal: 7, paddingVertical: 4 },
   proText: { color: '#FFF', fontSize: 7.5, fontWeight: '900' },
-  scroll: { flex: 1, marginTop: 10 },
+  scroll: { flex: 1, marginTop: 36 },
   items: { paddingBottom: 12 },
-  item: { minHeight: 58, flexDirection: 'row', gap: 10, alignItems: 'center', borderBottomWidth: 1, borderBottomColor: palette.line, paddingVertical: 6 },
+  item: { minHeight: 46, flexDirection: 'row', gap: 10, alignItems: 'center', borderBottomWidth: 1, borderBottomColor: palette.line, paddingVertical: 6 },
   itemIcon: { width: 36, height: 36, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.coralSoft },
   creatorIcon: { backgroundColor: palette.violetSoft },
   proIcon: { backgroundColor: palette.goldSoft },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  itemTitle: { color: palette.ink, fontSize: 11.5, fontWeight: '900' },
+  itemLabel: { flex: 1 },
+  itemTrailing: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  arrowColumn: { width: 38, alignItems: 'center', justifyContent: 'center' },
+  itemTitle: { color: palette.ink, fontSize: 11.5, fontWeight: '900', flexShrink: 1 },
   itemDetail: { color: palette.inkMuted, fontSize: 8.5, marginTop: 2 },
   proPill: { flexDirection: 'row', alignItems: 'center', gap: 2, backgroundColor: palette.goldSoft, paddingHorizontal: 5, paddingVertical: 2, borderRadius: 6 },
   proPillText: { color: '#8F6A21', fontSize: 7, fontWeight: '900' },

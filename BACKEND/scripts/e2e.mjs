@@ -128,6 +128,9 @@ try {
   if (database.prepare('SELECT 1 FROM one_view_payloads WHERE message_id=?').get(oneView.message.id) || database.prepare('SELECT 1 FROM message_media WHERE message_id=?').get(oncePhoto.message.id)) throw new Error('Viewed content was not deleted from storage');
   const request = await json(`/api/v1/friends/${match.partner.id}`, { method: 'POST', headers });
   if (request.status !== 'pending') throw new Error('Friendship activated without approval');
+  const sentRequests = await json('/api/v1/friend-requests', { headers });
+  if (sentRequests.outgoing[0] !== partnerSession.user.id || sentRequests.outgoingProfiles[0]?.id !== partnerSession.user.id) throw new Error('Sent request profile was not returned');
+  if (sentRequests.outgoingProfiles[0]?.token_hash || sentRequests.outgoingProfiles[0]?.points !== undefined) throw new Error('Sent request leaked private account data');
   const beforeApproval = await json('/api/v1/friends', { headers });
   if (beforeApproval.friends.length !== 0) throw new Error('Random partner appeared in Friends before approval');
   const earlyChat = await fetch(`${base}/api/v1/conversations`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ partnerId: partnerSession.user.id }) });
@@ -135,6 +138,8 @@ try {
   const receivedRequests = await json('/api/v1/friend-requests', { headers: { authorization: `Bearer ${partnerSession.token}` } });
   if (receivedRequests.incoming[0]?.id !== session.user.id) throw new Error('Friend request was not delivered');
   await json(`/api/v1/friend-requests/${session.user.id}/accept`, { method: 'POST', headers: { authorization: `Bearer ${partnerSession.token}` } });
+  const pendingAfterApproval = await json('/api/v1/friend-requests', { headers });
+  if (pendingAfterApproval.outgoingProfiles.length || pendingAfterApproval.outgoing.length) throw new Error('Accepted request remained in Sent');
   const afterApproval = await json('/api/v1/friends', { headers });
   if (afterApproval.friends[0]?.id !== partnerSession.user.id) throw new Error('Approved friend is missing');
   const exploreAfterApproval = await json('/api/v1/people', { headers });

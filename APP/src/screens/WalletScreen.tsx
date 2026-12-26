@@ -1,3 +1,4 @@
+import { useCreatorMode } from '../components/ThemedPrimitives';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -19,6 +20,7 @@ type HistoryFilter = 'all' | 'sent' | 'received' | 'purchase' | 'voucher';
 
 export default function WalletScreen({ friends, people, onBack, onOpenCreator, onBalanceChanged }: Props) {
   const insets = useSafeAreaInsets();
+  const creatorMode = useCreatorMode();
   const [data, setData] = useState<api.CoinWalletOverview | null>(null);
   const [tab, setTab] = useState<WalletTab>('send');
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
@@ -86,10 +88,10 @@ export default function WalletScreen({ friends, people, onBack, onOpenCreator, o
           <Text style={styles.eyebrow}>REAL-VALUE CURRENCY</Text>
           <Text style={styles.title}>Coins, Vouchers & Trade</Text>
         </View>
-        <TouchableOpacity onPress={onOpenCreator} style={styles.creatorChip}>
+        {creatorMode && <TouchableOpacity onPress={onOpenCreator} style={styles.creatorChip}>
           <Ionicons name="sparkles" size={14} color={palette.coral} />
-          <Text style={styles.creatorChipText}>Creator</Text>
-        </TouchableOpacity>
+          <Text style={styles.creatorChipText}>{creatorMode ? 'Creator' : 'Become a Creator and Earn'}</Text>
+        </TouchableOpacity>}
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false}>
@@ -111,11 +113,13 @@ export default function WalletScreen({ friends, people, onBack, onOpenCreator, o
               <Text style={styles.statVal}>{wallet?.purchasedCoins ?? 0}</Text>
               <Text style={styles.statLbl}>Purchased</Text>
             </View>
+            {creatorMode && <>
             <View style={styles.statDiv} />
             <View style={styles.statCell}>
               <Text style={styles.statVal}>{wallet?.earnedCoins ?? 0}</Text>
               <Text style={styles.statLbl}>Earned</Text>
             </View>
+            </>}
             <View style={styles.statDiv} />
             <View style={styles.statCell}>
               <Text style={styles.statVal}>{wallet?.sentCount ?? 0}</Text>
@@ -152,7 +156,7 @@ export default function WalletScreen({ friends, people, onBack, onOpenCreator, o
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Send & Trade Coins (1:1)</Text>
             <Text style={styles.cardSub}>
-              Send Coins to any user or Creator. Both your balance and their Coin balance & transfer count update instantly.
+              Send Coins to any member. Both your balance and their Coin balance & transfer count update instantly.
             </Text>
 
             {quickContacts.length > 0 && (
@@ -169,7 +173,7 @@ export default function WalletScreen({ friends, people, onBack, onOpenCreator, o
                       style={[styles.contactPill, recipientBloomId === person.bloomId && styles.contactPillActive]}
                     >
                       <Text style={[styles.contactName, recipientBloomId === person.bloomId && { color: '#FFFFFF' }]}>
-                        {person.name} {person.isCreator ? '★' : ''}
+                        {person.name} {creatorMode && person.isCreator ? '★' : ''}
                       </Text>
                       <Text style={[styles.contactId, recipientBloomId === person.bloomId && { color: 'rgba(255,255,255,0.82)' }]}>
                         {person.bloomId}
@@ -350,7 +354,7 @@ export default function WalletScreen({ friends, people, onBack, onOpenCreator, o
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Create a Gift / Trade Voucher</Text>
               <Text style={styles.cardSub}>
-                Convert Coins from your wallet into a shareable voucher code that any member or creator can redeem.
+                Convert Coins from your wallet into a shareable voucher code that any member can redeem.
               </Text>
               <TextInput
                 value={createVoucherCoins}

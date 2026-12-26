@@ -6,7 +6,7 @@ import { palette, shadow } from '../constants/theme';
 import * as api from '../lib/api';
 import type { ReviewItem } from '../types/chat';
 
-const CATEGORIES = ['App Experience', 'Calls & Audio', 'Matching', 'Safety', 'Coins & Creator', 'Other'];
+const CATEGORIES = ['App Experience', 'Calls & Audio', 'Matching', 'Safety', 'Coins', 'Other'];
 
 export default function ReviewScreen({ onBack }: { onBack: () => void }) {
   const insets = useSafeAreaInsets();

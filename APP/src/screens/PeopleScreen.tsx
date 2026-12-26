@@ -1,3 +1,4 @@
+import { useCreatorMode } from '../components/ThemedPrimitives';
 import React, { useEffect, useMemo, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from '../components/ThemedPrimitives';
@@ -47,6 +48,7 @@ export default function PeopleScreen({
   title = 'For You',
 }: Props) {
   const insets = useSafeAreaInsets();
+  const creatorMode = useCreatorMode();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('All');
   const [selected, setSelected] = useState<Partner | null>(null);
@@ -172,7 +174,7 @@ export default function PeopleScreen({
                 <LinearGradient colors={['transparent', 'rgba(18,12,25,0.92)']} style={styles.overlay} />
                 <View style={styles.online}>
                   <View style={[styles.onlineDot, (person.isDemo || !person.online) && styles.offlineDot]} />
-                  <Text style={styles.onlineText}>{person.isCreator ? 'Creator' : person.isDemo ? 'Preview' : person.online ? 'Online' : 'Member'}</Text>
+                  <Text style={styles.onlineText}>{creatorMode && person.isCreator ? 'Creator' : person.isDemo ? 'Preview' : person.online ? 'Online' : 'Member'}</Text>
                 </View>
                 <View style={styles.cardInfo}>
                   <View style={styles.nameRow}>

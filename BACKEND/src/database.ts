@@ -533,3 +533,17 @@ export function tokenHash(token: string) {
 export function now() {
   return new Date().toISOString();
 }
+
+// Explicit profile choices must never be inferred from registration defaults.
+db.transaction(() => {
+  const migration = 'profile_choices_v1';
+  if (db.prepare('SELECT 1 FROM schema_migrations WHERE name=?').get(migration)) return;
+  const columns = db.pragma('table_info(users)') as { name: string }[];
+  for (const [name, definition] of Object.entries({
+    age_confirmed: "INTEGER NOT NULL DEFAULT 0 CHECK(age_confirmed IN (0,1))",
+    picture_selected: "INTEGER NOT NULL DEFAULT 0 CHECK(picture_selected IN (0,1))",
+    name_confirmed: "INTEGER NOT NULL DEFAULT 0 CHECK(name_confirmed IN (0,1))",
+    app_mode: "TEXT NOT NULL DEFAULT 'user' CHECK(app_mode IN ('user','creator'))",
+  })) if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
+  db.prepare('INSERT INTO schema_migrations(name) VALUES (?)').run(migration);
+})();
