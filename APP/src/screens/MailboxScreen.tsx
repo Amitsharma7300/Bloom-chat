@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Modal, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,6 +15,8 @@ import type { MailItem, MailboxType, Partner } from '../types/chat';
 import type { CallMode } from '../components/CallOverlay.types';
 
 interface Props {
+  initialMailId?: string;
+  onInitialMailHandled?: () => void;
   initialMailbox?: MailboxType;
   creatorMode?: boolean;
   premium: boolean;
@@ -29,6 +32,8 @@ interface Props {
 }
 
 export default function MailboxScreen({
+  initialMailId,
+  onInitialMailHandled,
   initialMailbox = 'general',
   creatorMode = false,
   premium,
@@ -59,8 +64,8 @@ export default function MailboxScreen({
 
   useEffect(() => { setMailbox(creatorMode ? initialMailbox : 'general'); if (!creatorMode) { setActiveMail(null); setReplyText(''); } }, [initialMailbox, creatorMode]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await api.getMails(mailbox, folder);
       setMails(res.mails);
@@ -68,13 +73,39 @@ export default function MailboxScreen({
       setUnreadCreator(res.unreadCreator);
       setIsCreator(res.isCreator);
     } catch (error) {
-      Alert.alert('Could not load mailbox', error instanceof Error ? error.message : 'Please try again.');
+      if (!silent) Alert.alert('Could not load mailbox', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setLoading(false);
     }
   }, [mailbox, folder]);
+  useLiveRefresh(async () => {
+    await load(true);
+    if (activeMail) {
+      try { const { mail } = await api.getMail(activeMail.id); setActiveMail(current => current?.id === mail.id ? mail : current); }
+      catch (error) { if (error instanceof api.ApiError && [403, 404].includes(error.status)) setActiveMail(null); }
+    }
+  });
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!initialMailId) return;
+    let active = true;
+    setFolder('inbox');
+    void api.getMail(initialMailId).then(({ mail }) => {
+      if (!active) return;
+      setMailbox(mail.mailboxType);
+      setActiveMail(mail);
+      setReplyText('');
+      if (!mail.readAt) void api.markMailRead(mail.id).then(() => { if (active) void load(); }).catch(() => {});
+      onInitialMailHandled?.();
+    }).catch(error => {
+      if (!active) return;
+      Alert.alert('Mail unavailable', error instanceof Error ? error.message : 'This mail may have been deleted.');
+      onInitialMailHandled?.();
+    });
+    return () => { active = false; };
+  }, [initialMailId]);
 
   const openMail = (mail: MailItem) => {
     setActiveMail(mail);
@@ -296,7 +327,7 @@ export default function MailboxScreen({
                   <Text style={styles.readerBody}>{activeMail.body}</Text>
                 </ScrollView>
 
-                <MailTerms recipientId={peer.id} subject={replySubject} body={replyText} />
+                {replyText.trim() ? <MailTerms recipientId={peer.id} subject={replySubject} body={replyText} /> : null}
                 <View style={styles.replyBox}>
                   <TextInput
                     value={replyText}

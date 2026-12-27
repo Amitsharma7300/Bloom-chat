@@ -77,7 +77,7 @@ export interface ChatMessage {
   id: string;
   conversationId: string;
   senderId: string;
-  type: 'text' | 'image' | 'location' | 'points' | 'call';
+  type: 'text' | 'image' | 'video' | 'location' | 'points' | 'call';
   text: string;
   metadata: Record<string, unknown>;
   createdAt: string;

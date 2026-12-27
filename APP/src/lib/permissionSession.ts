@@ -7,7 +7,7 @@ export class PermissionSession {
   readonly handled = new Set<PermissionKind>();
   private readonly requested = new Set<PermissionKind>();
   private readonly pending = new Map<PermissionKind, Promise<PermissionState>>();
-  constructor(private readonly adapter: PermissionAdapter) {}
+  constructor(private readonly adapter: PermissionAdapter, private readonly onGranted?: (kind: PermissionKind) => Promise<void> | void) {}
   hasRequested(kind: PermissionKind): boolean { return this.requested.has(kind); }
   async next({ requestLocation = false } = {}): Promise<{ kind: PermissionKind; state: PermissionState } | null> {
     for (const kind of ['location', 'notifications'] as const) {
@@ -15,7 +15,7 @@ export class PermissionSession {
       let state: PermissionState;
       try { state = kind === 'location' && requestLocation ? await this.request(kind) : await this.adapter(kind); }
       catch { state = { granted: false, blocked: false, supported: false }; }
-      if (state.granted) { this.handled.add(kind); continue; }
+      if (state.granted) { this.handled.add(kind); await this.onGranted?.(kind); continue; }
       return { kind, state };
     }
     return null;

@@ -36,23 +36,44 @@ async function status(kind: Kind, request = false): Promise<Permission> {
 }
 
 export default function PermissionFlow({ enabled, userId, onUserUpdate, onReady }: { enabled: boolean; userId: string; onUserUpdate: (user: SessionUser) => void; onReady: () => void }) {
-  const session = useRef(new PermissionSession(status)).current;
+  const saveLocationRef = useRef<() => Promise<void>>(async () => {});
+  const session = useRef(new PermissionSession(status, async kind => { if (kind === 'location') await saveLocationRef.current(); })).current;
   const handled = { current: session.handled };
   const [current, setCurrent] = useState<Kind | null>(null);
   const [permission, setPermission] = useState<Permission | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [locationError, setLocationError] = useState('');
+  const mounted = useRef(true);
+  const locationSaved = useRef(false);
+  const locationPending = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const ready = useRef(onReady); ready.current = onReady;
   const checked = useRef(false);
   const requesting = useRef(false);
   const saveLocation = async () => {
-    try { const location = await detectCurrentLocation(); onUserUpdate(await api.updateLocation({ ...location })); }
-    catch { /* GPS can fail independently of permission. Nearby supports retry. */ }
+    if (locationSaved.current || locationPending.current || !mounted.current) return;
+    locationPending.current = true;
+    setBusy(true);
+    try {
+      const location = await detectCurrentLocation();
+      if (!mounted.current) return;
+      const updated = await api.updateLocation({ ...location }, userId);
+      if (!mounted.current || updated.id !== userId) return;
+      locationSaved.current = true;
+      setLocationError('');
+      onUserUpdate(updated);
+    } catch (err) {
+      if (mounted.current) setLocationError(err instanceof Error ? err.message : 'Could not detect your location. Enable GPS and retry, or choose a city in Nearby.');
+    } finally {
+      locationPending.current = false;
+      if (mounted.current) setBusy(false);
+    }
   };
+  saveLocationRef.current = saveLocation;
   const advance = async (requestLocation = false) => {
-    const alreadyRequested = session.hasRequested('location');
     const next = await session.next({ requestLocation });
-    if (requestLocation && !alreadyRequested && session.hasRequested('location') && session.handled.has('location')) void saveLocation();
+    if (!mounted.current) return;
     if (next) { setPermission(next.state); setCurrent(next.kind); setError(''); return; }
     setCurrent(null); ready.current();
   };
@@ -71,7 +92,7 @@ export default function PermissionFlow({ enabled, userId, onUserUpdate, onReady 
       if (state !== 'active' || !current || requesting.current) return;
       void status(current).then(next => {
         setPermission(next);
-        if (next.granted) { handled.current.add(current); void advance(); }
+        if (next.granted) { handled.current.delete(current); void advance(); }
       }).catch(() => {});
     });
     return () => listener.remove();
@@ -83,10 +104,7 @@ export default function PermissionFlow({ enabled, userId, onUserUpdate, onReady 
     try {
       const next = await session.request(current); setPermission(next);
       if (next.granted) {
-        handled.current.add(current);
-        if (current === 'location') {
-          await saveLocation();
-        }
+        handled.current.delete(current);
         await advance();
       } else { handled.current.add(current); setError('Permission is off. You can continue and enable it in Settings later.'); }
     } catch (err) {
@@ -95,17 +113,21 @@ export default function PermissionFlow({ enabled, userId, onUserUpdate, onReady 
       setError(err instanceof Error ? err.message : 'Permission could not be enabled. You can continue.');
     } finally { requesting.current = false; setBusy(false); }
   };
-  return <Modal visible={enabled && current !== null} transparent animationType="fade" onRequestClose={() => { if (!busy && current) { handled.current.add(current); void advance(); } }}>
+  return <Modal visible={enabled && (current !== null || Boolean(locationError))} transparent animationType="fade" onRequestClose={() => { if (!busy) { setLocationError(''); if (current) { handled.current.add(current); void advance(); } } }}>
     <View style={{ flex: 1, padding: 24, backgroundColor: 'rgba(25,8,15,0.6)', justifyContent: 'center' }}>
       <View style={{ backgroundColor: palette.canvas, borderRadius: 24, padding: 24, gap: 16, maxWidth: 420, width: '100%', alignSelf: 'center' }}>
-        <Text style={{ fontSize: 22, color: palette.ink, fontWeight: '800' }}>{current === 'location' ? 'Location permission' : 'Notification permission'}</Text>
-        <Text style={{ color: palette.inkSoft }}>{current === 'location' ? 'Enable location to find people nearby. Your sharing preferences stay in your control.' : 'Enable notifications to receive Bloom alerts. Your in-app notifications are always available.'}</Text>
+        <Text style={{ fontSize: 22, color: palette.ink, fontWeight: '800' }}>{current === null ? 'Set your location' : current === 'location' ? 'Location permission' : 'Notification permission'}</Text>
+        <Text style={{ color: palette.inkSoft }}>{current === null || current === 'location' ? 'Enable location to find people nearby. Your sharing preferences stay in your control.' : 'Enable notifications to receive Bloom alerts. Your in-app notifications are always available.'}</Text>
+        {!!locationError && <Text style={{ color: palette.danger }}>{locationError}</Text>}
+        {!!locationError && <TouchableOpacity disabled={busy} onPress={() => { void saveLocation(); }} style={{ padding: 14, backgroundColor: palette.coral, borderRadius: 14 }}><Text style={{ color: '#FFF', textAlign: 'center' }}>{busy ? 'Finding location…' : 'Retry location'}</Text></TouchableOpacity>}
+        {current !== null && <>
         {permission?.blocked && <Text style={{ color: palette.inkSoft }}>{Platform.OS === 'web' ? 'Permission is blocked. Open this site’s permissions in your browser settings to enable it.' : 'Permission is blocked. Open Settings to enable it for Bloom.'}</Text>}
         {permission && !permission.supported && <Text style={{ color: palette.inkSoft }}>This permission is unavailable in this environment. You can continue and manage it on a supported device.</Text>}
         {!!error && <Text style={{ color: palette.danger }}>{error}</Text>}
         {current === 'location' && session.hasRequested('location') && !permission?.granted && !permission?.blocked && <Text style={{ color: palette.inkSoft }}>Location access is off. You can continue and enable it from Nearby or Settings later.</Text>}
         {permission?.blocked && Platform.OS !== 'web' ? <TouchableOpacity disabled={busy} onPress={() => { void Linking.openSettings().catch(() => setError('Open your device Settings and select Bloom.')); }} style={{ padding: 14, backgroundColor: palette.coral, borderRadius: 14 }}><Text style={{ color: '#FFF', textAlign: 'center' }}>Open Settings</Text></TouchableOpacity> : permission?.supported && !handled.current.has(current!) && !session.hasRequested(current!) && <TouchableOpacity disabled={busy} onPress={() => { void allow(); }} style={{ padding: 14, backgroundColor: palette.coral, borderRadius: 14 }}><Text style={{ color: '#FFF', textAlign: 'center' }}>{busy ? 'Checking…' : 'Allow'}</Text></TouchableOpacity>}
-        <TouchableOpacity disabled={busy} onPress={() => { if (current) handled.current.add(current); void advance(); }} style={{ padding: 12 }}><Text style={{ textAlign: 'center', color: palette.inkSoft }}>Continue</Text></TouchableOpacity>
+        </>}
+        <TouchableOpacity disabled={busy} onPress={() => { setLocationError(''); if (current) handled.current.add(current); void advance(); }} style={{ padding: 12 }}><Text style={{ textAlign: 'center', color: palette.inkSoft }}>Continue</Text></TouchableOpacity>
       </View>
     </View>
   </Modal>;

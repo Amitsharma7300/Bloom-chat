@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import { useCreatorMode } from '../components/ThemedPrimitives';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Modal, StyleSheet } from 'react-native';
@@ -55,17 +56,18 @@ export default function NearbyScreen({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [selected, setSelected] = useState<Partner | null>(null);
 
-  const loadNearby = useCallback(async () => {
-    setLoading(true);
+  const loadNearby = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await api.getNearbyPeople(radiusKm || undefined, gender);
       setPeople(res.people);
     } catch (error) {
-      Alert.alert('Nearby discovery unavailable', error instanceof Error ? error.message : 'Please try again.');
+      if (!silent) Alert.alert('Nearby discovery unavailable', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setLoading(false);
     }
   }, [radiusKm, gender]);
+  useLiveRefresh(() => loadNearby(true));
 
   useEffect(() => { void loadNearby(); }, [loadNearby]);
 

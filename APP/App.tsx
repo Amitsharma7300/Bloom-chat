@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useLiveRefresh } from './src/lib/useLiveRefresh';
 import PermissionFlow from './src/components/PermissionFlow';
 import PushNotifications from './src/components/PushNotifications';
-import type { NotificationTarget } from './src/lib/notificationTarget';
+import { notificationTarget, type NotificationTarget } from './src/lib/notificationTarget';
 import ProfileReminder from './src/components/ProfileReminder';
 import CreatorRequirementsScreen, { CreatorSection } from './src/screens/CreatorRequirementsScreen';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -113,6 +114,7 @@ export default function App() {
   const [people, setPeople] = useState<Partner[]>([]);
   const [friends, setFriends] = useState<Partner[]>([]);
   const [friendsInitialView, setFriendsInitialView] = useState<'Chats' | 'Requests'>('Chats');
+  const [notificationMailId, setNotificationMailId] = useState<string | undefined>();
   const [likedInitialTab, setLikedInitialTab] = useState<'sent' | 'received' | 'mutual'>('sent');
   const [incomingRequests, setIncomingRequests] = useState<Partner[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<string[]>([]);
@@ -151,6 +153,8 @@ export default function App() {
   const incomingCallHandling = useRef<string | null>(null);
   const adAttempting = useRef(false);
   const sessionGeneration = useRef(0);
+  const refreshRevision = useRef(0);
+  const countsRevision = useRef(0);
   screenRef.current = screen;
   searchingRef.current = searching;
   friendsRef.current = friends;
@@ -225,13 +229,14 @@ export default function App() {
 
   const refreshCountsAndUser = useCallback(async () => {
     const generation = sessionGeneration.current;
+    const revision = ++countsRevision.current;
     try {
       const [me, mailMeta, notifMeta] = await Promise.all([
         api.getCurrentUser(),
         api.getMails('general', 'inbox'),
         api.getNotifications(),
       ]);
-      if (generation !== sessionGeneration.current) return;
+      if (generation !== sessionGeneration.current || revision !== countsRevision.current) return;
       if (me) setUser(me);
       setUnreadGeneralMail(mailMeta.unreadGeneral);
       setUnreadCreatorMail(mailMeta.unreadCreator);
@@ -241,13 +246,14 @@ export default function App() {
 
   const refreshData = useCallback(async () => {
     const generation = sessionGeneration.current;
+    const revision = ++refreshRevision.current;
     const [nextPeople, nextFriends, nextConversations, requests] = await Promise.all([
       api.getPeople(),
       api.getFriends(),
       api.getConversations(),
       api.getFriendRequests(),
     ]);
-    if (generation !== sessionGeneration.current) return;
+    if (generation !== sessionGeneration.current || revision !== refreshRevision.current) return;
     setPeople(nextPeople);
     setFriends(nextFriends);
     setConversations(nextConversations);
@@ -257,9 +263,16 @@ export default function App() {
     void refreshCountsAndUser();
   }, [refreshCountsAndUser]);
 
+  useLiveRefresh(refreshData, ['friend.added', 'friend.requested', 'friend.data.changed', 'mail.received', 'dating.liked', 'dating.mutual', 'coins.received'], Boolean(user));
+
   const openPushNotification = async (target: NotificationTarget) => {
     const generation = sessionGeneration.current;
-    void refreshData().catch(showError);
+    setNotificationMailId(target.mailId);
+    const markOpened = () => { void (async () => {
+      if (target.notificationId) await api.markNotificationRead(target.notificationId);
+      if (generation === sessionGeneration.current) await refreshData();
+    })().catch(showError); };
+    if (target.screen !== 'creator_mailbox') markOpened();
     if (target.screen === 'conversation' && target.conversationId) {
       try {
         const items = await api.getConversations();
@@ -281,7 +294,17 @@ export default function App() {
     if (target.screen === 'requests') { setFriendsInitialView('Requests'); navigateTo('friends'); }
     else if (target.screen === 'chats') { setFriendsInitialView('Chats'); navigateTo('chats'); }
     else if (target.screen === 'liked') { setLikedInitialTab('received'); navigateTo('liked'); }
-    else if (target.screen === 'creator_mailbox') navigateTo(user?.appMode === 'creator' ? 'creator_mailbox' : 'notifications');
+    else if (target.screen === 'creator_mailbox') {
+      if (user?.appMode !== 'creator') {
+        try {
+          const nextUser = await api.updateAppMode('creator');
+          if (generation !== sessionGeneration.current) return;
+          setUser(nextUser);
+        } catch (error) { showError(error); return; }
+      }
+      markOpened();
+      navigateTo('creator_mailbox');
+    }
     else if (target.screen === 'conversation') navigateTo('chats');
     else navigateTo(target.screen);
   };
@@ -359,6 +382,37 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
     return api.connectRealtime((event) => {
+      if (event.type === 'session.invalid') {
+        const generation = sessionGeneration.current;
+        void api.getCurrentUser().then(async current => {
+          if (current || generation !== sessionGeneration.current) return;
+          sessionGeneration.current++;
+          await api.clearApiSession();
+          await clearRegistration();
+          setUser(null); setGender(null); setPermissionsReady(false);
+          setPeople([]); setFriends([]); setConversations([]); setPartner(null);
+          setIncomingRequests([]); setOutgoingRequests([]); setOutgoingRequestProfiles([]);
+          setIncomingCall(null); setIncomingConversationId(null); setConversationId(null); conversationIdRef.current = null;
+          setUnreadNotifications(0); setUnreadGeneralMail(0); setUnreadCreatorMail(0); setNotificationMailId(undefined);
+          setMenuOpen(false); setPreferenceOpen(false); setSearching(false); searchingRef.current = false;
+          navigateTo('home', { reset: true }); setLaunchStep('terms');
+        }).catch(() => {});
+      }
+      if (event.type === 'user.deleted') {
+        refreshRevision.current++;
+        setPeople(current => current.filter(person => person.id !== event.userId));
+        setFriends(current => current.filter(person => person.id !== event.userId));
+        setConversations(current => current.filter(item => item.partner.id !== event.userId));
+        setIncomingRequests(current => current.filter(person => person.id !== event.userId));
+        setOutgoingRequestProfiles(current => current.filter(person => person.id !== event.userId));
+        setOutgoingRequests(current => current.filter(id => id !== event.userId));
+        setPartner(current => current?.id === event.userId ? null : current);
+        const open = conversationsRef.current.find(item => item.id === conversationIdRef.current);
+        if (open?.partner.id === event.userId) {
+          setConversationId(null); conversationIdRef.current = null; setIncomingCall(null); setIncomingConversationId(null);
+          setRandomChat(false); navigateTo('home');
+        }
+      }
       if (event.type === 'friend.added' || event.type === 'friend.requested' || event.type === 'friend.request.declined' || event.type === 'friend.data.changed') {
         if (event.partnerId) {
           setFriends((current) => current.filter((friend) => friend.id !== event.partnerId));
@@ -381,6 +435,10 @@ export default function App() {
             } catch { /* keep the current unread count until the next refresh */ }
           })();
         }
+      }
+      if (event.type === 'conversation.changed') {
+        const generation = sessionGeneration.current;
+        void api.getConversations().then(items => { if (generation === sessionGeneration.current) setConversations(items); }).catch(() => {});
       }
       if (event.type === 'mail.received' || event.type === 'coins.received' || event.type === 'dating.mutual' || event.type === 'dating.liked') {
         void refreshCountsAndUser();
@@ -877,8 +935,8 @@ export default function App() {
   else if (screen === 'history') content = <MatchHistoryScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onUpgradePremium={() => openPlans('upgrade')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'liked') content = <LikedScreen key={`liked-${likedInitialTab}`} initialTab={likedInitialTab} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'review') content = <ReviewScreen onBack={handleBack} />;
-  else if (screen === 'mailbox') content = <MailboxScreen creatorMode={user?.appMode === 'creator'} key="mailbox-general" initialMailbox="general" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onOpenCreator={() => { void openCreator(); }} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'creator_mailbox') content = <MailboxScreen creatorMode={user?.appMode === 'creator'} key="mailbox-creator" initialMailbox="creator" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onOpenCreator={() => { void openCreator(); }} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'mailbox') content = <MailboxScreen initialMailId={notificationMailId} onInitialMailHandled={() => setNotificationMailId(undefined)} creatorMode={user?.appMode === 'creator'} key="mailbox-general" initialMailbox="general" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onOpenCreator={() => { void openCreator(); }} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'creator_mailbox') content = <MailboxScreen initialMailId={notificationMailId} onInitialMailHandled={() => setNotificationMailId(undefined)} creatorMode={user?.appMode === 'creator'} key="mailbox-creator" initialMailbox="creator" premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onOpenCreator={() => { void openCreator(); }} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'blocked') content = <BlockedUsersScreen onBack={handleBack} onUnblocked={() => { void refreshData().catch(() => {}); }} />;
   else if (screen === 'faqs') content = <FaqScreen onBack={handleBack} />;
   else if (screen === 'wallet') content = <WalletScreen friends={friends} people={people} onBack={handleBack} onOpenCreator={() => { void openCreator(); }} onBalanceChanged={() => { void refreshCountsAndUser(); }} />;
@@ -918,6 +976,17 @@ export default function App() {
         setOutgoingRequests([]);
         setIncomingRequests([]);
         setPermissionsReady(false);
+        setNotificationMailId(undefined);
+        setFriendsInitialView('Chats');
+        setLikedInitialTab('sent');
+        setPreference('Random');
+        setRequestedMode('Text');
+        setPendingCallMode(undefined);
+        setDirectCallUnlocked(null);
+        setStrangerLeft(false);
+        setPlanOrigin('launch');
+        nextSearchFromChat.current = false;
+        incomingCallHandling.current = null;
         setUser(null);
         setFriends([]);
         setConversations([]);
@@ -967,18 +1036,13 @@ export default function App() {
   );
   else if (screen === 'notifications') content = (
     <NotificationsScreen
+      onOpenNotification={(item) => {
+        if (!user) return;
+        const target = notificationTarget({ ...item, userId: user.id }, user.id);
+        if (target) void openPushNotification(target);
+      }}
       onBack={handleBack}
       onAllRead={() => setUnreadNotifications(0)}
-      premium={premium}
-      onOpenRequests={() => { setFriendsInitialView('Requests'); navigateTo('chats'); void refreshData().catch(showError); }}
-      onOpenLikes={() => { setLikedInitialTab('received'); navigateTo('liked'); }}
-      onOpenMailbox={(mailbox) => navigateTo(mailbox === 'creator' && user?.appMode === 'creator' ? 'creator_mailbox' : 'mailbox')}
-      onAddFriend={addFriend}
-      onUnfriend={(person) => { setFriends((current) => current.filter((item) => item.id !== person.id)); }}
-      onOpenChat={openFriendChat}
-      onBlock={blockPartner}
-      onUpgradePremium={() => openPlans('upgrade')}
-      onCoinsSent={() => { void refreshCountsAndUser(); }}
     />
   );
   else content = (
@@ -1158,7 +1222,7 @@ export default function App() {
               onSpendPoints={startMatching}
             />
 
-            {user && <PermissionFlow key={user.id} userId={user.id} enabled={launchStep === null && screen !== 'splash'} onUserUpdate={setUser} onReady={() => setPermissionsReady(true)} />}
+            {user && <PermissionFlow key={user.id} userId={user.id} enabled={launchStep === null && screen !== 'splash'} onUserUpdate={updated => setUser(current => current?.id === updated.id ? updated : current)} onReady={() => setPermissionsReady(true)} />}
             {user && <PushNotifications key={`push-${user.id}`} userId={user.id} enabled={permissionsReady && launchStep === null && screen !== 'splash'} onOpen={target => { void openPushNotification(target); }} onReceived={() => { void refreshData().catch(() => {}); }} />}
             {user && <ProfileReminder user={user} onUserUpdate={setUser} enabled={permissionsReady && screen === 'home' && launchStep === null && !menuOpen && !preferenceOpen && !adWarning} onComplete={() => navigateTo('profile')} />}
             <MenuDrawer

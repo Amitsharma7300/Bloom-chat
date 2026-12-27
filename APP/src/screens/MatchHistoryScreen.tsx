@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -48,8 +49,8 @@ export default function MatchHistoryScreen({
   const [history, setHistory] = useState<MatchHistoryItem[]>([]);
   const [selected, setSelected] = useState<Partner | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await api.getMatchHistory();
       setLocked(false);
@@ -60,12 +61,13 @@ export default function MatchHistoryScreen({
         setLocked(true);
         setTotalMatches(Number(error.payload?.totalMatches ?? 0));
       } else {
-        Alert.alert('Could not load Match History', error instanceof Error ? error.message : 'Please try again.');
+        if (!silent) Alert.alert('Could not load Match History', error instanceof Error ? error.message : 'Please try again.');
       }
     } finally {
       setLoading(false);
     }
   }, []);
+  useLiveRefresh(() => load(true));
 
   useEffect(() => { void load(); }, [load, premium]);
 

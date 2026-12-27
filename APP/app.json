@@ -2,7 +2,7 @@
   "expo": {
     "name": "Bloom",
     "slug": "bloom-random-chat",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -17,6 +17,7 @@
       }
     },
     "android": {
+      "versionCode": 2,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -57,6 +58,7 @@
         }
       ],
       "./plugins/withLanTestApi",
+      "./plugins/withCallAudio",
       [
         "@config-plugins/react-native-webrtc",
         {

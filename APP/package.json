@@ -1,6 +1,6 @@
 {
   "name": "bloomchat-mobile",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "main": "node_modules/expo/AppEntry.js",
   "scripts": {
@@ -9,13 +9,14 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "node __tests__/profile-completion.mjs && node __tests__/permission-session.mjs && node __tests__/call-reminders.mjs && node __tests__/profile-reset.mjs && node __tests__/notification-target.mjs && node __tests__/avatars.mjs && node __tests__/mail-policy.mjs"
+    "test": "node __tests__/profile-completion.mjs && node __tests__/permission-session.mjs && node __tests__/call-reminders.mjs && node __tests__/profile-reset.mjs && node __tests__/notification-target.mjs && node __tests__/avatars.mjs && node __tests__/mail-policy.mjs && node __tests__/call-video.mjs && node __tests__/chat-presentation.mjs && node __tests__/call-audio.mjs && node __tests__/realtime-connection.mjs && node __tests__/request-coalescing.mjs"
   },
   "dependencies": {
     "@config-plugins/react-native-webrtc": "^15.0.2",
     "@expo/vector-icons": "^15.0.2",
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~57.0.31",
+    "expo-file-system": "~57.0.7",
     "expo-image-manipulator": "~57.0.22",
     "expo-image-picker": "~57.0.21",
     "expo-linear-gradient": "~57.0.2",
@@ -24,6 +25,7 @@
     "expo-screen-capture": "~57.0.4",
     "expo-secure-store": "~57.0.4",
     "expo-status-bar": "~57.0.0",
+    "expo-video": "~57.0.5",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "react-native": "0.86.3",

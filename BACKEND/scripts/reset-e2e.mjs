@@ -100,6 +100,13 @@ try {
   assert.notEqual(fresh.user.bloomId, owner.user.bloomId);
   assert.equal(fresh.user.appMode, 'user');
   assert.equal(fresh.user.ageConfirmed, false);
+  assert.equal(fresh.user.latitude, null);
+  const mismatched = await call('/me/location', 'PATCH', { userId: u, latitude: 28.6, longitude: 77.2, city: 'Delhi', country: 'India' }, fresh.token);
+  assert.equal(mismatched.status, 403, 'Old account location callback must not update fresh identity');
+  const freshLocation = await call('/me/location', 'PATCH', { userId: fresh.user.id, latitude: 28.6, longitude: 77.2, city: 'Delhi', country: 'India', countryCode: 'IN' }, fresh.token);
+  assert.equal(freshLocation.status, 200);
+  assert.equal(freshLocation.data.user.latitude, 28.6);
+  assert.ok(freshLocation.data.user.locationLabel.includes('Delhi'));
   console.log(JSON.stringify({ ok: true, confirmation: true, atomicDeletion: true, mediaDeletion: true, creatorDeletion: true, sessionRevoked: true, allSocketsClosed: true, peerAccountPreserved: true, freshOnboarding: true }));
 } finally {
   for (const socket of sockets) socket.terminate();

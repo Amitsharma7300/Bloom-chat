@@ -5,7 +5,7 @@ import { Ionicons } from '../components/ThemedPrimitives';
 import { LinearGradient } from '../components/ThemedPrimitives';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { palette, shadow } from '../constants/theme';
-import LegalSheet, { LegalSection } from '../components/LegalSheet';
+import { openLegalPage } from '../lib/legalLinks';
 import { loadGenderDoNotAsk, saveGenderDoNotAsk } from '../lib/registration';
 import { saveScreenProtectionEnabled, useScreenProtectionState } from '../lib/screenProtection';
 
@@ -41,7 +41,6 @@ export default function SettingsScreen({
   onPreferences,
 }: Props) {
   const insets = useSafeAreaInsets();
-  const [legalSection, setLegalSection] = useState<LegalSection | null>(null);
   const [skipGenderPrompt, setSkipGenderPrompt] = useState(false);
   const [systemOpen, setSystemOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -150,8 +149,8 @@ export default function SettingsScreen({
 
         <Text style={styles.sectionTitle}>Legal & Privacy</Text>
         <View style={styles.card}>
-          <ActionRow icon="lock-closed-outline" title="Privacy Policy" subtitle="See what information Bloom uses" onPress={() => setLegalSection('privacy')} />
-          <ActionRow icon="document-text-outline" title="Terms & Conditions" subtitle="Read the community agreement" onPress={() => setLegalSection('terms')} last />
+          <ActionRow icon="lock-closed-outline" title="Privacy Policy" subtitle="See what information Bloom uses" onPress={() => { void openLegalPage('privacy'); }} />
+          <ActionRow icon="document-text-outline" title="Terms & Conditions" subtitle="Read the community agreement" onPress={() => { void openLegalPage('terms'); }} last />
         </View>
 
         <Text style={styles.sectionTitle}>Appearance</Text>
@@ -264,7 +263,6 @@ export default function SettingsScreen({
           </View>
         )}
       </ScrollView>
-      <LegalSheet section={legalSection} onClose={() => setLegalSection(null)} />
     </View>
   );
 }

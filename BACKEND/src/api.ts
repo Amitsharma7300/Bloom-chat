@@ -1,15 +1,30 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { authenticate, type AuthenticatedRequest } from './auth.js';
+import { authenticate, userFromToken, type AuthenticatedRequest } from './auth.js';
 import { CHAT_LIFETIME_MS, db, id, now, tokenHash } from './database.js';
 import { createNotification, isApprovedCreator, isPremium, privateUser, publicUser, resolveCountryMeta, type UserRow } from './domain.js';
-import { callUnlockStatus, createMessage, disconnectDeletedUser, expireChats, isMatching, isUserOnline, leaveMatchQueue, matchingConversation, publishToUser, queueMatch, releaseMatch, reserveMatch, waitingUsers } from './realtime.js';
+import { callUnlockStatus, createMessage, disconnectDeletedUser, expireChats, isMatching, isUserOnline, leaveMatchQueue, matchingConversation, publishDirectoryChanged, publishToUser, queueMatch, releaseMatch, reserveMatch, waitingUsers } from './realtime.js';
 import { adAccessForMatch, advertisingApi, clearAdStateOnPremium, recordCompletedConversation } from './advertising.js';
 import { coinBillingApi, coinsApi, creatorApi } from './creator.js';
 import { mailQuote, mailWords, MAIL_WORD_LIMIT } from './mailPolicy.js';
 
 export const api = Router();
+
+api.use((request, response, next) => {
+  response.setHeader('Cache-Control', 'private, no-store');
+  if (!['POST', 'PATCH', 'DELETE', 'PUT'].includes(request.method)) return next();
+  const actor = userFromToken(request.header('authorization')?.replace(/^Bearer\s+/i, '') ?? null);
+  const pathname = request.path;
+  response.on('finish', () => {
+    if (response.statusCode >= 400) return;
+    const conversationChange = /^\/conversations\/([^/]+)\/(?:messages|images|videos|read)(?:\/.*)?$/.exec(pathname);
+    if (actor) publishToUser(actor.id, conversationChange ? { type: 'conversation.changed', conversationId: conversationChange[1], at: now() } : { type: 'data.changed', at: now() });
+    if (pathname === '/me' && request.method === 'DELETE' && actor) publishDirectoryChanged(actor.id);
+    else if (pathname === '/sessions' || /^\/(me(?:\/(?:location|picture|age|mode))?|matches(?:\/.*)?|friends(?:\/.*)?|friend-requests(?:\/.*)?|blocks(?:\/.*)?|reports)$/.test(pathname)) publishDirectoryChanged();
+  });
+  next();
+});
 
 const REPORT_CATEGORIES = [
   'Sexual Harassment',
@@ -22,7 +37,7 @@ const REPORT_CATEGORIES = [
   'Other',
 ] as const;
 
-const AVATAR_COUNTS = { Man: 13, Woman: 10, Other: 1 } as const;
+const AVATAR_COUNTS = { Man: 14, Woman: 10, Other: 1 } as const;
 
 const sessionSchema = z.object({
   termsAccepted: z.literal(true),
@@ -114,6 +129,8 @@ api.post('/billing/webhook', (request, response) => {
     db.prepare('UPDATE users SET premium_until=?, updated_at=? WHERE id=?').run(body.status === 'active' ? body.expiresAt : null, now(), body.userId);
     if (body.status === 'active' && body.expiresAt && Date.parse(body.expiresAt) > Date.now()) clearAdStateOnPremium(body.userId);
   })();
+  publishToUser(body.userId, { type: 'data.changed', at: now() });
+  publishDirectoryChanged();
   response.json({ received: true });
 });
 api.use('/coins/billing', coinBillingApi);
@@ -202,6 +219,7 @@ api.patch('/me/preferences', (request, response) => {
 
 api.patch('/me/location', (request, response) => {
   const body = parse(z.object({
+    userId: z.string().optional(),
     latitude: z.number().min(-90).max(90).nullable().optional(),
     longitude: z.number().min(-180).max(180).nullable().optional(),
     city: z.string().trim().max(60).optional(),
@@ -214,6 +232,7 @@ api.patch('/me/location', (request, response) => {
   }), request.body, response);
   if (!body) return;
   const user = auth(request);
+  if (body.userId && body.userId !== user.id) return response.status(403).json({ error: 'Session changed; retry location detection' });
   const locMeta = resolveCountryMeta(body.country ?? user.country, body.countryCode ?? user.country_code);
   const originCountryInput = body.originCountry ?? (user.origin_country || locMeta.country);
   const originCodeInput = body.originCountryCode ?? (user.origin_country_code || locMeta.countryCode);
@@ -718,6 +737,19 @@ api.get('/mail', (request, response) => {
   response.json({ mailbox, folder, mails, unreadGeneral, unreadCreator, isCreator: isApprovedCreator(user) });
 });
 
+api.get('/mail/:mailId', (request, response) => {
+  const user = auth(request);
+  const row = db.prepare('SELECT * FROM mails WHERE id=? AND (sender_id=? OR recipient_id=?)').get(request.params.mailId, user.id, user.id) as Record<string, unknown> | undefined;
+  if (!row) return response.status(404).json({ error: 'Mail not found' });
+  if (row.mailbox_type === 'creator' && user.app_mode !== 'creator') return response.status(403).json({ error: 'Switch to Creator Mode to open this mailbox', code: 'CREATOR_MODE_REQUIRED' });
+  const sender = userById(String(row.sender_id));
+  const recipient = userById(String(row.recipient_id));
+  if (!sender || !recipient) return response.status(404).json({ error: 'Mail not found' });
+  response.setHeader('Cache-Control', 'private, no-store');
+  response.json({ mail: { id: row.id, mailboxType: row.mailbox_type, subject: row.subject, body: row.body, readAt: row.read_at, createdAt: row.created_at,
+    sender: { ...publicUser(sender, user), online: isUserOnline(sender.id) }, recipient: { ...publicUser(recipient, user), online: isUserOnline(recipient.id) } } });
+});
+
 api.get('/mail/quote/:recipientId', (request, response) => {
   const sender = auth(request);
   const recipient = userById(request.params.recipientId);
@@ -813,15 +845,17 @@ api.patch('/mail/:mailId/read', (request, response) => {
 
 api.delete('/mail/:mailId', (request, response) => {
   const user = auth(request);
+  const mail = db.prepare('SELECT sender_id,recipient_id FROM mails WHERE id=? AND (sender_id=? OR recipient_id=?)').get(request.params.mailId, user.id, user.id) as { sender_id: string; recipient_id: string } | undefined;
   db.prepare('DELETE FROM mails WHERE id=? AND (sender_id=? OR recipient_id=?)').run(request.params.mailId, user.id, user.id);
+  if (mail) publishToUser(mail.sender_id === user.id ? mail.recipient_id : mail.sender_id, { type: 'data.changed', at: now() });
   response.status(204).end();
 });
 
 // Notifications
 api.get('/notifications', (request, response) => {
   const user = auth(request);
-  const rows = db.prepare("SELECT * FROM notifications WHERE user_id=? AND (?=1 OR kind<>'creator_mail') ORDER BY created_at DESC LIMIT 60").all(user.id, Number(user.app_mode === 'creator')) as Record<string, unknown>[];
-  const unreadCount = (db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read_at IS NULL AND (?=1 OR kind<>'creator_mail')").get(user.id, Number(user.app_mode === 'creator')) as { n: number }).n;
+  const rows = db.prepare("SELECT * FROM notifications WHERE user_id=? AND kind<>'chat_message' AND (?=1 OR kind<>'creator_mail') ORDER BY created_at DESC LIMIT 60").all(user.id, Number(user.app_mode === 'creator')) as Record<string, unknown>[];
+  const unreadCount = (db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND kind<>'chat_message' AND read_at IS NULL AND (?=1 OR kind<>'creator_mail')").get(user.id, Number(user.app_mode === 'creator')) as { n: number }).n;
   response.json({
     unreadCount,
     notifications: rows.map((row) => ({
@@ -839,8 +873,17 @@ api.get('/notifications', (request, response) => {
 
 api.patch('/notifications/read-all', (request, response) => {
   const user = auth(request);
-  db.prepare("UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE user_id=? AND (?=1 OR kind<>'creator_mail')").run(now(), user.id, Number(user.app_mode === 'creator'));
+  db.prepare("UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE user_id=? AND kind<>'chat_message' AND (?=1 OR kind<>'creator_mail')").run(now(), user.id, Number(user.app_mode === 'creator'));
   response.status(204).end();
+});
+
+api.patch('/notifications/:notificationId/read', (request, response) => {
+  const user = auth(request);
+  const timestamp = now();
+  const row = db.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND user_id=? AND (?=1 OR kind<>'creator_mail') RETURNING read_at")
+    .get(timestamp, request.params.notificationId, user.id, Number(user.app_mode === 'creator')) as { read_at: string } | undefined;
+  if (!row) return response.status(404).json({ error: 'Notification not found' });
+  response.json({ readAt: row.read_at });
 });
 
 // Liked List (Sent, Received, Mutual)
@@ -901,6 +944,7 @@ api.post('/likes/:likedId', (request, response) => {
 api.delete('/likes/:likedId', (request, response) => {
   const user = auth(request);
   db.prepare('DELETE FROM likes WHERE user_id = ? AND liked_id = ?').run(user.id, request.params.likedId);
+  publishToUser(request.params.likedId, { type: 'data.changed', at: now() });
   response.status(204).end();
 });
 
@@ -956,7 +1000,7 @@ api.post('/points/transfer', (request, response) => {
 api.get('/conversations', (request, response) => {
   const user = auth(request);
   const rows = db.prepare(`SELECT c.*, CASE WHEN c.user_a = @id THEN c.user_b ELSE c.user_a END AS partner_id,
-    (SELECT CASE WHEN m.one_view = 1 THEN 'One View message' ELSE m.text END FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
+    (SELECT CASE WHEN m.one_view = 1 THEN CASE WHEN m.viewed_at IS NOT NULL THEN 'Opened' WHEN m.type='video' THEN 'Play' ELSE 'View' END WHEN m.type='video' THEN 'Video' ELSE m.text END FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
     (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_at,
     (SELECT COUNT(*) FROM messages m LEFT JOIN conversation_reads cr ON cr.conversation_id = c.id AND cr.user_id = @id
       WHERE m.conversation_id = c.id AND m.sender_id <> @id AND (cr.last_read_at IS NULL OR m.created_at > cr.last_read_at)) AS unread_count
@@ -1035,11 +1079,38 @@ api.post('/conversations/:conversationId/images', (request, response) => {
   }
 });
 
+api.post('/conversations/:conversationId/videos', (request, response) => {
+  const body = parse(z.object({ video: z.string().min(100).max(5_600_000), oneView: z.boolean().default(false) }), request.body, response);
+  if (!body) return;
+  const match = /^data:(video\/(?:mp4|quicktime|webm));base64,([A-Za-z0-9+/]+={0,2})$/.exec(body.video);
+  if (!match) return response.status(400).json({ error: 'Choose an MP4, MOV or WebM video' });
+  const bytes = Buffer.from(match[2], 'base64');
+  const valid = match[1] === 'video/webm' ? bytes.subarray(0, 4).toString('hex') === '1a45dfa3' : bytes.subarray(4, 8).toString() === 'ftyp';
+  if (!valid || bytes.length < 32 || bytes.length > 4_000_000) return response.status(400).json({ error: 'Choose a video under 4 MB' });
+  try {
+    const result = createMessage(request.params.conversationId, auth(request), 'video', 'Video', {}, body.oneView, { mime: match[1], bytes });
+    response.status(201).json({ message: result.message });
+  } catch (error) {
+    const statusCode = typeof error === 'object' && error && 'statusCode' in error ? Number(error.statusCode) : 500;
+    response.status(statusCode).json({ error: error instanceof Error ? error.message : 'Unable to send video' });
+  }
+});
+
+api.get('/conversations/:conversationId/messages/:messageId/video', (request, response) => {
+  const viewer = auth(request);
+  const row = db.prepare(`SELECT media.mime, media.bytes FROM message_media media JOIN messages m ON m.id=media.message_id
+    JOIN conversations c ON c.id=m.conversation_id WHERE m.id=? AND m.conversation_id=? AND m.type='video' AND m.one_view=0
+    AND c.created_at>? AND (c.user_a=? OR c.user_b=?)`).get(request.params.messageId, request.params.conversationId, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), viewer.id, viewer.id) as { mime: string; bytes: Buffer } | undefined;
+  if (!row) return response.status(404).json({ error: 'Video unavailable' });
+  response.setHeader('Cache-Control', 'private, no-store');
+  response.json({ video: `data:${row.mime};base64,${row.bytes.toString('base64')}` });
+});
+
 api.get('/conversations/:conversationId/messages/:messageId/image', (request, response) => {
   const viewer = auth(request);
   const row = db.prepare(`SELECT media.mime, media.bytes FROM message_media media JOIN messages m ON m.id=media.message_id
     JOIN conversations c ON c.id=m.conversation_id WHERE m.id=? AND m.conversation_id=? AND m.one_view=0
-    AND c.created_at>? AND (c.user_a=? OR c.user_b=?)`).get(request.params.messageId, request.params.conversationId, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), viewer.id, viewer.id) as { mime: string; bytes: Buffer } | undefined;
+    AND m.type='image' AND c.created_at>? AND (c.user_a=? OR c.user_b=?)`).get(request.params.messageId, request.params.conversationId, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), viewer.id, viewer.id) as { mime: string; bytes: Buffer } | undefined;
   if (!row) return response.status(404).json({ error: 'Image unavailable' });
   response.setHeader('Cache-Control', 'private, no-store');
   response.json({ image: `data:${row.mime};base64,${row.bytes.toString('base64')}` });
@@ -1058,12 +1129,14 @@ api.post('/conversations/:conversationId/messages/:messageId/view', (request, re
     db.prepare('DELETE FROM one_view_payloads WHERE message_id=?').run(row.id);
     if (media) db.prepare('DELETE FROM message_media WHERE message_id=?').run(row.id);
     db.prepare('UPDATE messages SET viewed_at=? WHERE id=?').run(now(), row.id);
-    return { text: payload.text, metadata: JSON.parse(payload.metadata), image: media ? `data:${media.mime};base64,${media.bytes.toString('base64')}` : null, senderId: row.sender_id };
+    const data = media ? `data:${media.mime};base64,${media.bytes.toString('base64')}` : null;
+    return { text: payload.text, metadata: JSON.parse(payload.metadata), image: media?.mime.startsWith('image/') ? data : null, video: media?.mime.startsWith('video/') ? data : null, senderId: row.sender_id };
   })();
   if (!reveal) return response.status(410).json({ error: 'One View content is no longer available' });
   publishToUser(String(reveal.senderId), { type: 'message.viewed', conversationId: request.params.conversationId, messageId: request.params.messageId, at: now() });
+  publishToUser(viewer.id, { type: 'message.viewed', conversationId: request.params.conversationId, messageId: request.params.messageId, at: now() });
   response.setHeader('Cache-Control', 'no-store');
-  response.json({ text: reveal.text, metadata: reveal.metadata, image: reveal.image });
+  response.json({ text: reveal.text, metadata: reveal.metadata, image: reveal.image, video: reveal.video });
 });
 
 api.get('/reports/categories', (_request, response) => {

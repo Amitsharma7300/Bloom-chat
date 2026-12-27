@@ -1,4 +1,5 @@
-﻿import React, { useEffect, useState } from 'react';
+import { useLiveRefresh } from '../lib/useLiveRefresh';
+import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, Ionicons } from '../components/ThemedPrimitives';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { palette } from '../constants/theme';
@@ -13,6 +14,7 @@ export default function CreatorRequirementsScreen({ section, user, onBack, onVer
   const [error, setError] = useState('');
   const load = () => { setError(''); void api.getCreatorOverview().then(setOverview).catch(err => setError(err instanceof Error ? err.message : 'Could not load creator status')); };
   useEffect(load, []);
+  useLiveRefresh(async () => { setOverview(await api.getCreatorOverview()); });
   const age = user.ageConfirmed && user.age >= 18;
   const text = section === 'criteria' ? `Adult age confirmation: ${age ? 'Complete' : 'Required'}\nIdentity review: ${overview?.isCreator ? 'Approved' : overview?.application?.status || 'Not started'}\nMinimum withdrawal: ${overview?.config.minWithdrawalCoins} eligible Coins\nCreator share: ${overview?.config.creatorSharePercent}%`
     : section === 'paytm_eligibility' ? `Identity review: ${overview?.isCreator ? 'Approved' : 'Required'}\nAdult age confirmation: ${age ? 'Complete' : 'Required'}\nEligible earnings: ${overview?.wallet.eligibleCoins ?? 0} Coins\nPaytm payouts are not connected. KYC, tax and payout-account verification must be completed before a provider payout can be enabled.`

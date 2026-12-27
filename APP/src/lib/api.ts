@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
-import { Alert, Platform } from 'react-native';
+import { Alert, AppState, Platform } from 'react-native';
 import { mailWords, MAIL_WORD_LIMIT } from './mailPolicy';
 import type {
   BlockedPartner,
@@ -71,12 +71,28 @@ export class ApiError extends Error {
   constructor(message: string, public status: number, public code?: string, public payload?: Record<string, unknown>) { super(message); }
 }
 
+const pendingReads = new Map<string, Promise<unknown>>();
 async function request<T>(path: string, init: RequestInit = {}, requiresAuth = true): Promise<T> {
+  if ((init.method ?? 'GET').toUpperCase() !== 'GET') {
+    pendingReads.clear();
+    return performRequest<T>(path, init, requiresAuth);
+  }
+  const identity = requiresAuth ? await getToken() : 'public';
+  const key = `${identity}:${path}`;
+  const existing = pendingReads.get(key);
+  if (existing) return existing as Promise<T>;
+  const operation = performRequest<T>(path, init, requiresAuth);
+  pendingReads.set(key, operation);
+  try { return await operation; }
+  finally { if (pendingReads.get(key) === operation) pendingReads.delete(key); }
+}
+
+async function performRequest<T>(path: string, init: RequestInit = {}, requiresAuth = true): Promise<T> {
   const token = requiresAuth ? await getToken() : null;
   for (const origin of [activeApiOrigin, ...API_ORIGINS.filter((candidate) => candidate !== activeApiOrigin)]) {
     let response: Response;
     const controller = new AbortController();
-    const isHeavyUpload = path.endsWith('/images') || path.endsWith('/image') || path.endsWith('/view') || path.startsWith('/creator/selfie') || path.startsWith('/creator/otp-photo');
+    const isHeavyUpload = path.endsWith('/videos') || path.endsWith('/video') || path.endsWith('/images') || path.endsWith('/image') || path.endsWith('/view') || path.startsWith('/creator/selfie') || path.startsWith('/creator/otp-photo');
     const isRemoteProd = origin.startsWith('https://');
     const timeout = setTimeout(() => controller.abort(), isHeavyUpload ? 45_000 : isRemoteProd ? 25_000 : 8000);
     try {
@@ -138,8 +154,8 @@ export async function updateLocation(location: {
   originCountry?: string;
   originCountryCode?: string;
   locationConsent?: boolean;
-}) {
-  return (await request<{ user: SessionUser }>('/me/location', { method: 'PATCH', body: JSON.stringify(location) })).user;
+}, userId?: string) {
+  return (await request<{ user: SessionUser }>('/me/location', { method: 'PATCH', body: JSON.stringify({ ...location, ...(userId ? { userId } : {}) }) })).user;
 }
 
 export async function getIceServers() {
@@ -157,6 +173,8 @@ export async function clearApiSession() {
   for (const dispose of [...realtimeDisposers]) dispose();
   pendingRealtimeEvents.length = 0;
   mailAttempts.clear(); sendingMails.clear();
+  pendingReads.clear();
+  realtimeListeners.clear(); sharedRealtime = null; realtimeConnected = false;
   await removeToken();
 }
 export async function deleteAnonymousProfile() {
@@ -167,6 +185,7 @@ export async function deleteAnonymousProfile() {
     if (!(error instanceof ApiError && error.status === 401)) throw error;
   }
   await clearApiSession();
+  await savePushToken(null);
 }
 export async function getPeople() { return (await request<{ people: Partner[] }>('/people')).people; }
 export async function getUserProfile(userId: string) { return (await request<{ profile: UserProfileDetail }>(`/users/${userId}/profile`)).profile; }
@@ -241,6 +260,7 @@ export async function blockUser(partnerId: string) { return request<null>(`/bloc
 export async function unblockUser(partnerId: string) { return request<null>(`/blocks/${partnerId}`, { method: 'DELETE' }); }
 
 // General & Creator Mailboxes
+export async function getMail(mailId: string) { return request<{ mail: MailItem }>(`/mail/${encodeURIComponent(mailId)}`); }
 export async function getMails(mailbox: MailboxType = 'general', folder: 'inbox' | 'sent' = 'inbox') {
   return request<{
     mailbox: MailboxType;
@@ -267,7 +287,7 @@ export async function sendMail(recipientId: string, body: string, subject = '', 
     if (!attempt) {
       if (quote.balance < quote.cost) throw new Error('You need 10 Coins to send another mail to this user.');
       if (quote.cost) {
-        const approved = await new Promise<boolean>(resolve => Alert.alert('Send mail for 10 Coins?', 'Your first mail to this user has already been used. Sending this mail will deduct 10 Coins from your wallet.', [
+        const approved = await new Promise<boolean>(resolve => Alert.alert('Send mail for 10 Coins?', 'Sending this mail will deduct 10 Coins from your wallet.', [
           { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
           { text: 'Send · 10 Coins', onPress: () => resolve(true) },
         ], { cancelable: true, onDismiss: () => resolve(false) }));
@@ -296,6 +316,7 @@ export async function deleteMail(mailId: string) { return request<null>(`/mail/$
 // Notifications
 export async function getNotifications() { return request<{ unreadCount: number; notifications: NotificationItem[] }>('/notifications'); }
 export async function markAllNotificationsRead() { return request<null>('/notifications/read-all', { method: 'PATCH' }); }
+export async function markNotificationRead(notificationId: string) { return request<{ readAt: string }>(`/notifications/${encodeURIComponent(notificationId)}/read`, { method: 'PATCH' }); }
 
 export type AdStatus = { enabled: boolean; premium: boolean; frequency: number; completedSinceAd: number; due: boolean; ticketId: string | null; androidUnitId: string; iosUnitId: string };
 export type AdCheckpoint = 'terms' | 'gender' | 'launch' | 'start_chat' | 'resume' | 'retry';
@@ -394,7 +415,13 @@ export async function sendMessage(conversationId: string, type: ChatMessage['typ
   return (await request<{ message: ChatMessage }>(`/conversations/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ type, text, metadata, oneView }) })).message;
 }
 export async function viewOneViewMessage(conversationId: string, messageId: string) {
-  return request<{ text: string; metadata: Record<string, unknown>; image: string | null }>(`/conversations/${conversationId}/messages/${messageId}/view`, { method: 'POST' });
+  return request<{ text: string; metadata: Record<string, unknown>; image: string | null; video?: string | null }>(`/conversations/${conversationId}/messages/${messageId}/view`, { method: 'POST' });
+}
+export async function sendVideo(conversationId: string, video: string, oneView = false) {
+  return (await request<{ message: ChatMessage }>(`/conversations/${conversationId}/videos`, { method: 'POST', body: JSON.stringify({ video, oneView }) })).message;
+}
+export async function getVideo(conversationId: string, messageId: string) {
+  return request<{ video: string }>(`/conversations/${conversationId}/messages/${messageId}/video`);
 }
 export async function sendImage(conversationId: string, image: string, oneView = false) {
   return (await request<{ message: ChatMessage }>(`/conversations/${conversationId}/images`, { method: 'POST', body: JSON.stringify({ image, oneView }) })).message;
@@ -443,16 +470,37 @@ export async function reportUser(reportedId: string, conversationId: string | un
   });
 }
 
+const realtimeListeners = new Set<(event: any) => void>();
+let sharedRealtime: (() => void) | null = null;
+let realtimeConnected = false;
 export function connectRealtime(onEvent: (event: any) => void) {
+  realtimeListeners.add(onEvent);
+  if (!sharedRealtime) sharedRealtime = openRealtime(event => {
+    if (event.type === 'connected') realtimeConnected = true;
+    if (event.type === 'disconnected' || event.type === 'session.invalid') realtimeConnected = false;
+    for (const listener of realtimeListeners) { try { listener(event); } catch { /* One subscriber cannot stop other screens. */ } }
+  });
+  else if (realtimeConnected) void Promise.resolve().then(() => { if (realtimeListeners.has(onEvent)) onEvent({ type: 'connected' }); });
+  return () => {
+    realtimeListeners.delete(onEvent);
+    if (!realtimeListeners.size) { sharedRealtime?.(); sharedRealtime = null; realtimeConnected = false; }
+  };
+}
+
+function openRealtime(onEvent: (event: any) => void) {
   let socket: WebSocket | null = null;
   let disposed = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let connecting = false;
   const connect = async () => {
+    if (disposed || connecting || (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === 0))) return;
+    connecting = true;
     const token = await getToken();
-    if (!token || disposed) return;
+    if (!token || disposed) { connecting = false; return; }
     const wsOrigin = activeApiOrigin.replace(/^http/, 'ws');
     socket = new WebSocket(`${wsOrigin}/ws?token=${encodeURIComponent(token)}`);
     socket.onopen = () => {
+      connecting = false;
       realtimeSockets.add(socket!);
       while (pendingRealtimeEvents.length && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(pendingRealtimeEvents.shift()));
     };
@@ -466,10 +514,19 @@ export function connectRealtime(onEvent: (event: any) => void) {
         onEvent(message);
       } catch { /* ignore malformed server event */ }
     };
-    socket.onclose = (event) => { realtimeSockets.delete(socket!); if (!disposed && event.code !== 4001) reconnectTimer = setTimeout(() => { void connect(); }, 2000); };
+    socket.onclose = (event) => {
+      connecting = false;
+      realtimeSockets.delete(socket!);
+      socket = null;
+      if (disposed) return;
+      onEvent({ type: event.code === 4001 ? 'session.invalid' : 'disconnected' });
+      if (event.code !== 4001) reconnectTimer = setTimeout(() => { void connect(); }, 2000);
+    };
+    socket.onerror = () => { socket?.close(); };
   };
   void connect();
-  const dispose = () => { disposed = true; if (reconnectTimer) clearTimeout(reconnectTimer); if (socket) realtimeSockets.delete(socket); socket?.close(); realtimeDisposers.delete(dispose); };
+  const foreground = AppState?.addEventListener('change', state => { if (state === 'active') { void connect(); onEvent({ type: 'app.active' }); } });
+  const dispose = () => { disposed = true; foreground?.remove(); if (reconnectTimer) clearTimeout(reconnectTimer); if (socket) realtimeSockets.delete(socket); socket?.close(); realtimeDisposers.delete(dispose); };
   realtimeDisposers.add(dispose);
   return dispose;
 }

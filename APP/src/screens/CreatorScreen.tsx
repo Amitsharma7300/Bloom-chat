@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, StyleSheet } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
@@ -29,6 +30,7 @@ export default function CreatorScreen({ unreadCreatorMail = 0, onBack, onOpenCre
   const newRequestId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
   const refresh = useCallback(async () => { setOverview(await api.getCreatorOverview()); }, []);
   useEffect(() => { void refresh().catch((error) => Alert.alert('Creator details unavailable', String(error))); }, [refresh]);
+  useLiveRefresh(refresh);
   const action = async (operation: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);

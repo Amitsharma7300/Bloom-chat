@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -48,19 +49,20 @@ export default function LikedScreen({
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Partner | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await api.getLikes();
       setSent(data.sent);
       setReceived(data.received);
       setMutual(data.mutual);
     } catch (error) {
-      Alert.alert('Could not load Liked list', error instanceof Error ? error.message : 'Please try again.');
+      if (!silent) Alert.alert('Could not load Liked list', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setLoading(false);
     }
   }, []);
+  useLiveRefresh(() => load(true));
 
   useEffect(() => { void load(); }, [load]);
 

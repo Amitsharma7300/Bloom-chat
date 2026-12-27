@@ -1,3 +1,4 @@
+import { scheduleUserRefresh } from './liveEvents.js';
 import crypto from 'node:crypto';
 import { db, id, now } from './database.js';
 import { enqueuePush } from './push.js';
@@ -227,5 +228,6 @@ export function createNotification(userId: string, kind: string, title: string, 
       .run(notifId, userId, kind, title, body, actorId ?? null, referenceId ?? null, createdAt);
     enqueuePush(notifId, userId, { ...data, kind, actorId: actorId ?? null, referenceId: referenceId ?? null }, ttlSeconds);
   })();
+  if (kind !== 'chat_message') scheduleUserRefresh(userId);
   return { id: notifId, userId, kind, title, body, actorId: actorId ?? null, referenceId: referenceId ?? null, readAt: null, createdAt };
 }

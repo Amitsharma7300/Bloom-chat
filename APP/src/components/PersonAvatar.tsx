@@ -26,6 +26,7 @@ const portraitSources: Record<Gender, ImageSourcePropType[]> = {
     require('../../assets/images/avatar-man-9.png'), require('../../assets/images/avatar-man-10.png'),
     require('../../assets/images/avatar-man-11.png'), require('../../assets/images/avatar-man-12.png'),
     require('../../assets/images/avatar-man-13.png'),
+    require('../../assets/images/avatar-man-14.png'),
   ],
   Other: [require('../../assets/images/avatar-other.png')],
 };

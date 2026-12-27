@@ -1,3 +1,4 @@
+import { migrateVideoMessages } from './messageMediaMigration.js';
 import 'dotenv/config';
 import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
@@ -89,7 +90,7 @@ db.exec(`
     id TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    type TEXT NOT NULL CHECK(type IN ('text', 'image', 'location', 'points', 'call')),
+    type TEXT NOT NULL CHECK(type IN ('text', 'image', 'video', 'location', 'points', 'call')),
     text TEXT NOT NULL,
     metadata TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
@@ -256,9 +257,11 @@ db.exec(`CREATE TABLE IF NOT EXISTS one_view_payloads (
 )`);
 db.exec(`CREATE TABLE IF NOT EXISTS message_media (
   message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-  mime TEXT NOT NULL CHECK(mime IN ('image/jpeg', 'image/png', 'image/webp')),
+  mime TEXT NOT NULL CHECK(mime IN ('image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime', 'video/webm')),
   bytes BLOB NOT NULL
 )`);
+
+migrateVideoMessages(db);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS ad_config (

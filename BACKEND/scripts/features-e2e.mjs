@@ -273,6 +273,16 @@ try {
 
   // 9. Notifications
   const notifs = (await req('/api/v1/notifications', 'GET', undefined, authB)).payload;
+  ensure(!notifs.notifications.some(n => n.kind === 'chat_message'), 'Chat message appeared in bell list');
+  const bellCount = db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND kind<>'chat_message' AND read_at IS NULL").get(userB.user.id).n;
+  ensure(notifs.unreadCount === bellCount, 'Chat message counted in bell badge');
+  const notice = notifs.notifications.find(n => n.kind === 'dating_like');
+  ensure(Boolean(notice), 'Like notice missing');
+  ensure((await req(`/api/v1/notifications/${notice.id}/read`, 'PATCH', undefined, authA)).status === 404, 'Other user marked a notice read');
+  const readNotice = await req(`/api/v1/notifications/${notice.id}/read`, 'PATCH', undefined, authB);
+  ensure(readNotice.status === 200 && readNotice.payload.readAt, 'Individual notification not marked read');
+  ensure((await req(`/api/v1/notifications/${notice.id}/read`, 'PATCH', undefined, authB)).payload.readAt === readNotice.payload.readAt, 'Repeated opening changed read timestamp');
+  ensure((await req('/api/v1/notifications', 'GET', undefined, authB)).payload.unreadCount === notifs.unreadCount - 1, 'Read badge did not decrement');
   ensure(notifs.unreadCount >= 3 && notifs.notifications.some((n) => n.kind === 'coins_received') && notifs.notifications.some((n) => n.kind === 'creator_mail'), 'Notifications missing expected events');
   ensure((await req('/api/v1/notifications/read-all', 'PATCH', undefined, authB)).status === 204, 'Mark all notifications read failed');
   ensure((await req('/api/v1/notifications', 'GET', undefined, authB)).payload.unreadCount === 0, 'Unread notifications did not clear');

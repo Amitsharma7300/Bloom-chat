@@ -219,7 +219,6 @@ export default function ProfileScreen({
           <Text style={styles.locationLine}>
             <Ionicons name="location" size={12} color="#F8C6D7" /> {displayLocation}
           </Text>
-          {typeof user.latitude === 'number' && typeof user.longitude === 'number' && <Text style={styles.locationLine}>{user.latitude.toFixed(5)}, {user.longitude.toFixed(5)}</Text>}
           <Text style={styles.bio}>{user.about || 'Your next good conversation is one tap away.'}</Text>
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Find a random chat" onPress={onFindMatch} style={styles.matchButton} activeOpacity={0.85}>
             <Ionicons name="shuffle" size={21} color={palette.coral} />

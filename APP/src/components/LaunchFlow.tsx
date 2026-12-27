@@ -9,7 +9,7 @@ import { palette, shadow } from '../constants/theme';
 import { RegisteredGender } from '../lib/registration';
 import PersonAvatar from './PersonAvatar';
 import { GENDER_AVATARS } from '../lib/avatars';
-import LegalSheet, { LegalSection } from './LegalSheet';
+import { openLegalPage } from '../lib/legalLinks';
 
 export type LaunchStep = 'terms' | 'gender' | 'plans' | 'start' | null;
 
@@ -47,7 +47,6 @@ export default function LaunchFlow({
   const [gender, setGender] = useState<RegisteredGender | null>(initialGender);
   const [submittingGender, setSubmittingGender] = useState(false);
   const [submittingTerms, setSubmittingTerms] = useState(false);
-  const [legalSection, setLegalSection] = useState<LegalSection | null>(null);
   const [plan, setPlan] = useState('monthly');
   const ready = terms && privacy;
 
@@ -70,9 +69,7 @@ export default function LaunchFlow({
         transparent
         animationType="fade"
         onRequestClose={() => {
-          if (legalSection) {
-            setLegalSection(null);
-          } else if (step === 'plans') {
+          if (step === 'plans') {
             onSkipPlans();
           }
         }}
@@ -92,21 +89,13 @@ export default function LaunchFlow({
                   <Ionicons name="document-text" size={29} color={palette.coral} />
                 </View>
                 <Text style={styles.title}>Before you enter Bloom</Text>
-                <Text style={styles.body}>A welcoming place for real conversations. Read how Bloom works, then choose what you agree to.</Text>
-                <View style={styles.infoRow}>
-                  <Ionicons name="document-text" size={17} color={palette.coral} />
-                  <Text style={styles.infoText}><Text style={{ fontWeight: '900' }}>Terms: </Text>Adults only, respect boundaries, and do not share harmful or illegal content.</Text>
-                </View>
-                <View style={[styles.infoRow, { marginTop: 7 }]}>
-                  <Ionicons name="lock-closed" size={17} color={palette.violet} />
-                  <Text style={styles.infoText}><Text style={{ fontWeight: '900' }}>Privacy: </Text>Your private ID and choices are used for matching and safety.</Text>
-                </View>
+                <Text style={styles.body}>Read the Terms & Conditions and Privacy Policy before creating your Bloom account.</Text>
                 <View style={styles.checkRow}>
                   <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: terms }} accessibilityLabel="Accept Terms and Conditions" onPress={() => setTerms(!terms)} style={styles.checkAction}>
                     <View style={[styles.checkbox, terms && styles.checkboxActive]}>{terms && <Ionicons name="checkmark" size={15} color="#FFF" />}</View>
                     <Text style={styles.checkText}>I accept the</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity accessibilityRole="link" onPress={() => setLegalSection('terms')}>
+                  <TouchableOpacity accessibilityRole="link" onPress={() => { void openLegalPage('terms'); }}>
                     <Text style={styles.link}>Terms & Conditions</Text>
                   </TouchableOpacity>
                   <Ionicons name="open-outline" size={14} color={palette.coral} />
@@ -116,7 +105,7 @@ export default function LaunchFlow({
                     <View style={[styles.checkbox, privacy && styles.checkboxActive]}>{privacy && <Ionicons name="checkmark" size={15} color="#FFF" />}</View>
                     <Text style={styles.checkText}>I accept the</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity accessibilityRole="link" onPress={() => setLegalSection('privacy')}>
+                  <TouchableOpacity accessibilityRole="link" onPress={() => { void openLegalPage('privacy'); }}>
                     <Text style={styles.link}>Privacy Policy</Text>
                   </TouchableOpacity>
                   <Ionicons name="open-outline" size={14} color={palette.coral} />
@@ -261,7 +250,6 @@ export default function LaunchFlow({
               </View>
             )}
           </View>
-          <LegalSheet embedded section={legalSection} onClose={() => setLegalSection(null)} />
         </View>
       </Modal>
     </>

@@ -96,16 +96,27 @@ export default function UserProfileModal({
         const profile = await api.getUserProfile(partner.id);
         if (!active || requestId !== latestRequest) return;
         setDetail(profile); setLikedByMe(Boolean(profile.likedKind));
-      } catch {
-        if (active && requestId === latestRequest) { setDetail(null); setProfileError('Could not check this profile. Tap Retry.'); }
+      } catch (error) {
+        if (active && requestId === latestRequest) {
+          setDetail(null);
+          if (error instanceof api.ApiError && [403, 404].includes(error.status)) { onClose(); return; }
+          setProfileError('Could not check this profile. Tap Retry.');
+        }
       } finally {
         if (active && requestId === latestRequest) setProfileLoading(false);
       }
     };
     void loadProfile();
     const unsubscribe = api.onRelationshipChanged(id => { if (!id || id === partner.id) void loadProfile(); });
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const realtime = api.connectRealtime(event => {
+      if (event.type === 'user.deleted' && event.userId === partner.id) { onClose(); return; }
+      if (['connected', 'directory.changed', 'data.changed', 'app.active', 'user.deleted'].includes(event.type) && !refreshTimer) {
+        refreshTimer = setTimeout(() => { refreshTimer = undefined; if (active) void loadProfile(); }, 180);
+      }
+    });
     const appState = AppState.addEventListener('change', state => { if (state === 'active') void loadProfile(); });
-    return () => { active = false; unsubscribe(); appState.remove(); };
+    return () => { active = false; unsubscribe(); realtime(); if (refreshTimer) clearTimeout(refreshTimer); appState.remove(); };
   }, [visible, partner?.id, isFriend, friendPending, creatorMode, reload]);
 
   if (!partner) return null;

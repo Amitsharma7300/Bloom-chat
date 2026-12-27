@@ -21,7 +21,7 @@ vm.runInNewContext(componentCode, { module: componentModule, exports: componentM
   throw new Error(`Unexpected import: ${name}`);
 } });
 const PersonAvatar = componentModule.exports.default;
-for (const [gender, count] of [['Man', 13], ['Woman', 10], ['Other', 1]]) {
+for (const [gender, count] of [['Man', 14], ['Woman', 10], ['Other', 1]]) {
   const options = avatars.avatarsForGender(gender);
   assert.equal(options.length, count);
   assert.equal(new Set(options).size, count);
@@ -49,4 +49,4 @@ assert.equal(avatars.avatarFor('Man', 'bloom-avatar://woman/9'), avatars.GENDER_
 assert.equal(avatars.avatarFor('Other', 'bloom-avatar://other/1'), avatars.GENDER_AVATARS.Other);
 const uploaded = 'data:image/png;base64,photo';
 assert.equal(PersonAvatar({ avatar: uploaded, gender: 'Woman' }).props.source.uri, uploaded);
-console.log('Avatars: 13 male, 10 female, all rendered variants and assets, legacy defaults, invalid selections, uploads and blur passed.');
+console.log('Avatars: 14 male, 10 female, all rendered variants and assets, legacy defaults, invalid selections, uploads and blur passed.');

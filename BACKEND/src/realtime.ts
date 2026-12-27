@@ -3,6 +3,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { CHAT_LIFETIME_MS, db, deleteExpiredChats, id, now } from './database.js';
 import { userFromToken } from './auth.js';
 import { createNotification, isPremium, type UserRow } from './domain.js';
+import { liveEvents } from './liveEvents.js';
 
 export const AUDIO_CALL_UNLOCK_SECONDS = 60; // 1 minute
 export const VIDEO_CALL_UNLOCK_SECONDS = 120; // 2 minutes
@@ -77,13 +78,16 @@ export function expireChats() {
 }
 
 function addClient(userId: string, socket: WebSocket) {
+  const firstConnection = !clients.has(userId);
   const sockets = clients.get(userId) ?? new Set<WebSocket>();
   sockets.add(socket);
   clients.set(userId, sockets);
+  if (firstConnection) publishDirectoryChanged();
   socket.on('close', () => {
     sockets.delete(socket);
     if (!sockets.size) {
       clients.delete(userId);
+      publishDirectoryChanged();
       for (const [key, grant] of videoGrants) if (grant.userA === userId || grant.userB === userId) videoGrants.delete(key);
       leaveMatchQueue(userId);
       const conversationId = activeMatches.get(userId);
@@ -106,6 +110,11 @@ export function publishToUser(userId: string, event: unknown) {
   }
 }
 
+export function publishDirectoryChanged(deletedUserId?: string) {
+  const event = deletedUserId ? { type: 'user.deleted', userId: deletedUserId, at: now() } : { type: 'directory.changed', at: now() };
+  for (const userId of clients.keys()) publishToUser(userId, event);
+}
+
 export function isUserOnline(userId: string) {
   return (clients.get(userId)?.size ?? 0) > 0;
 }
@@ -125,10 +134,18 @@ function conversationForUser(conversationId: string, userId: string) {
 
 export function attachRealtime(server: Server) {
   const websocketServer = new WebSocketServer({ server, path: '/ws', maxPayload: 32_768 });
+  const refresh = (userId: string) => publishToUser(userId, { type: 'data.changed', at: now() });
+  liveEvents.on('user.changed', refresh);
+  websocketServer.on('close', () => liveEvents.off('user.changed', refresh));
   websocketServer.on('connection', (socket, request) => {
     const url = new URL(request.url ?? '/ws', 'http://localhost');
     const user = userFromToken(url.searchParams.get('token'));
     if (!user) return socket.close(4001, 'Unauthorized');
+    let alive = true;
+    socket.on('pong', () => { alive = true; });
+    const heartbeat = setInterval(() => { if (!alive) socket.terminate(); else { alive = false; socket.ping(); } }, 30_000);
+    heartbeat.unref();
+    socket.on('close', () => clearInterval(heartbeat));
     addClient(user.id, socket);
     socket.send(JSON.stringify({ type: 'connected', userId: user.id, at: now() }));
 
@@ -136,7 +153,7 @@ export function attachRealtime(server: Server) {
       if (!userFromToken(url.searchParams.get('token'))) return socket.close(4001, 'Unauthorized');
       try {
         const event = JSON.parse(raw.toString()) as { type?: string; conversationId?: string; targetUserId?: string; payload?: Record<string, unknown> };
-        const isCallEvent = ['call.invite', 'call.accepted', 'call.offer', 'call.answer', 'call.ice', 'call.end', 'call.declined', 'call.busy'].includes(event.type ?? '');
+        const isCallEvent = ['call.invite', 'call.accepted', 'call.offer', 'call.answer', 'call.ice', 'call.end', 'call.declined', 'call.busy', 'call.media'].includes(event.type ?? '');
         const isTypingEvent = event.type === 'typing.start' || event.type === 'typing.stop';
         if ((!isCallEvent && !isTypingEvent) || !event.conversationId || !event.targetUserId) return;
         const conversation = conversationForUser(event.conversationId, user.id);
@@ -147,6 +164,12 @@ export function attachRealtime(server: Server) {
         // Active Premium subscribers can initiate audio and video calls immediately without waiting.
         const enforceCallWait = process.env.NODE_ENV !== 'test' || process.env.ENFORCE_CALL_WAIT === 'true';
         const callId = typeof event.payload?.callId === 'string' ? event.payload.callId : '';
+        if (event.type === 'call.media') {
+          if (!callId || callId.length > 150 || typeof event.payload?.cameraEnabled !== 'boolean') return;
+          publishToUser(event.targetUserId, { type: 'call.media', conversationId: conversation.id, fromUserId: user.id,
+            payload: { callId, cameraEnabled: event.payload.cameraEnabled, requestState: event.payload.requestState === true }, at: now() });
+          return;
+        }
         const mediaEvent = event.type === 'call.offer' || event.type === 'call.answer';
         const video = carriesVideo(event.payload);
         const grant = videoGrants.get(conversation.id);
@@ -213,7 +236,7 @@ export function attachRealtime(server: Server) {
   return websocketServer;
 }
 
-export function createMessage(conversationId: string, sender: UserRow, type: 'text' | 'image' | 'location' | 'points' | 'call', text: string, metadata: object = {}, oneView = false, media?: { mime: string; bytes: Buffer }) {
+export function createMessage(conversationId: string, sender: UserRow, type: 'text' | 'image' | 'video' | 'location' | 'points' | 'call', text: string, metadata: object = {}, oneView = false, media?: { mime: string; bytes: Buffer }) {
   const conversation = conversationForUser(conversationId, sender.id);
   if (!conversation) throw Object.assign(new Error('Conversation not found'), { statusCode: 404 });
   const message = { id: id('msg'), conversationId, senderId: sender.id, type, text: oneView ? '' : text, metadata: oneView ? {} : metadata, oneView, viewedAt: null, createdAt: now() };
@@ -224,6 +247,7 @@ export function createMessage(conversationId: string, sender: UserRow, type: 'te
   })();
   const recipientId = conversation.user_a === sender.id ? conversation.user_b : conversation.user_a;
   publishToUser(recipientId, { type: 'message.created', message });
-  if (type !== 'call') createNotification(recipientId, 'chat_message', `New message from ${sender.name}`, oneView ? 'Sent you a one-view message.' : type === 'image' ? 'Sent you a photo.' : 'Sent you a message.', sender.id, conversationId, { conversationId, messageId: message.id });
+  publishToUser(sender.id, { type: 'message.created', message });
+  if (type !== 'call') createNotification(recipientId, 'chat_message', `New message from ${sender.name}`, oneView ? 'Sent you a private message.' : type === 'image' ? 'Sent you a photo.' : type === 'video' ? 'Sent you a video.' : 'Sent you a message.', sender.id, conversationId, { conversationId, messageId: message.id });
   return { message, recipientId };
 }

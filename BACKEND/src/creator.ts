@@ -6,7 +6,7 @@ import { db, id, now } from './database.js';
 import { authorizeAdmin } from './advertising.js';
 import type { AuthenticatedRequest } from './auth.js';
 import { createNotification, isPremium, publicUser, type UserRow } from './domain.js';
-import { createMessage, publishToUser } from './realtime.js';
+import { createMessage, publishDirectoryChanged, publishToUser } from './realtime.js';
 
 export const DIRECT_VOICE_CALL_COINS = 10;
 export const DIRECT_VIDEO_CALL_COINS = 20;
@@ -566,12 +566,14 @@ adminCreatorApi.patch('/applications/:id', (request, response) => {
     adminEvent('application', row.id, body.data.decision, body.data.note);
   })();
   createNotification(row.user_id, 'creator_update', 'Creator application reviewed', `Your creator application has been ${body.data.decision}. Open Creator to see the details.`, null, row.id);
+  publishDirectoryChanged();
   response.json({ application: safeApplication(application(row.user_id)) });
 });
 adminCreatorApi.patch('/config', (request, response) => {
   const body = z.object({ coinName: z.string().trim().min(2).max(30), rupeesPerCoin: z.number().int().min(1).max(100), minTopupRupees: z.number().int().min(1).max(100000), minWithdrawalCoins: z.number().int().min(1).max(100000), creatorSharePercent: z.number().int().min(1).max(99) }).safeParse(request.body);
   if (!body.success) return response.status(400).json({ error: 'Invalid Coin settings' });
   db.prepare('UPDATE coin_config SET coin_name=?,rupees_per_coin=?,min_topup_rupees=?,min_withdrawal_coins=?,creator_share_percent=?,updated_at=? WHERE id=1').run(body.data.coinName, body.data.rupeesPerCoin, body.data.minTopupRupees, body.data.minWithdrawalCoins, body.data.creatorSharePercent, now());
+  publishDirectoryChanged();
   adminEvent('coin_config', '1', 'update');
   response.json({ config: settings() });
 });

@@ -60,10 +60,10 @@ export async function startCallAudio(mode: 'Voice' | 'Video', defaultSpeaker: bo
       }
       return { route: fallback, bluetoothAvailable: false, bluetoothName: null, switched: true };
     }
-  } catch {
-    // Graceful no-op in Expo Go when custom native audio module isn't linked
+  } catch (error) {
+    throw error instanceof Error ? error : new Error('Call audio routing failed');
   }
-  return { route: fallback, bluetoothAvailable: false, bluetoothName: null, switched: true };
+  throw new Error('Call audio routing is unavailable. Install the updated native app.');
 }
 
 export async function setAudioRoute(route: AudioRoute): Promise<AudioRouteState> {
@@ -85,10 +85,10 @@ export async function setAudioRoute(route: AudioRoute): Promise<AudioRouteState>
         return { route, bluetoothAvailable: false, bluetoothName: null, switched: true };
       }
     }
-  } catch {
-    // Graceful no-op when native audio router isn't linked
+  } catch (error) {
+    throw error instanceof Error ? error : new Error('Could not switch call audio');
   }
-  return { route: route === 'bluetooth' ? 'earpiece' : route, bluetoothAvailable: false, bluetoothName: null, switched: route !== 'bluetooth' };
+  throw new Error('Call audio routing is unavailable. Install the updated native app.');
 }
 
 export async function getAudioState(): Promise<AudioRouteState> {

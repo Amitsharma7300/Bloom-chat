@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import ts from 'typescript';
+const source = await readFile(new URL('../src/lib/callVideoState.ts', import.meta.url), 'utf8');
+const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
+const { callVideoLayout, hasLiveVideo } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+const active = { isVideo: true, connected: true, hasRemoteStream: true, remoteHasLiveVideo: true, localCameraEnabled: true, remoteCameraEnabled: true, swapped: false };
+let layout = callVideoLayout({ ...active, remoteCameraEnabled: false });
+assert.equal(layout.mainShowsLocal, false);
+assert.equal(layout.mainCameraOff, true, 'Camera-off remote user must show their avatar instead of the frozen video');
+assert.equal(layout.pipShowsLocal, true); assert.equal(layout.pipCameraOff, false);
+layout = callVideoLayout({ ...active, remoteCameraEnabled: false, swapped: true });
+assert.equal(layout.mainShowsLocal, true); assert.equal(layout.mainCameraOff, false);
+assert.equal(layout.pipShowsLocal, false); assert.equal(layout.pipCameraOff, true, 'Remote avatar must follow that user into PiP after swapping');
+layout = callVideoLayout({ ...active, localCameraEnabled: false });
+assert.equal(layout.mainCameraOff, false); assert.equal(layout.pipCameraOff, true);
+layout = callVideoLayout({ ...active, localCameraEnabled: false, swapped: true });
+assert.equal(layout.mainCameraOff, true); assert.equal(layout.pipCameraOff, false);
+layout = callVideoLayout({ ...active, localCameraEnabled: false, remoteCameraEnabled: false });
+assert.equal(layout.mainCameraOff, true); assert.equal(layout.pipCameraOff, true);
+layout = callVideoLayout(active);
+assert.equal(layout.mainCameraOff, false, 'Re-enabling camera must restore live video');
+assert.equal(layout.pipCameraOff, false);
+for (const tracks of [[], [{ readyState: 'ended' }], [{ enabled: false }], [{ muted: true }]]) {
+  assert.equal(hasLiveVideo({ getVideoTracks: () => tracks }), false);
+  layout = callVideoLayout({ ...active, remoteHasLiveVideo: false });
+  assert.equal(layout.hasBothStreams, true); assert.equal(layout.mainShowsLocal, false); assert.equal(layout.mainCameraOff, true);
+}
+assert.equal(hasLiveVideo(null), false);
+assert.equal(hasLiveVideo({ getVideoTracks: () => [{ readyState: 'live', enabled: true, muted: false }] }), true);
+layout = callVideoLayout({ ...active, connected: true, hasRemoteStream: false, remoteHasLiveVideo: false });
+assert.equal(layout.mainShowsLocal, false, 'Missing media in an established call must keep the remote avatar, not replace it with self-video');
+layout = callVideoLayout({ ...active, connected: false, hasRemoteStream: false, remoteHasLiveVideo: false, localCameraEnabled: false });
+assert.equal(layout.hasBothStreams, false); assert.equal(layout.mainShowsLocal, true); assert.equal(layout.mainCameraOff, true);
+assert.equal(callVideoLayout({ ...active, isVideo: false }).hasBothStreams, false);
+console.log('Call video: camera off/on, each avatar owner, swapped views, both cameras off, muted/ended/missing tracks and preview fallback passed.');

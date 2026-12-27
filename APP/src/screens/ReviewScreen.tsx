@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -26,6 +27,7 @@ export default function ReviewScreen({ onBack }: { onBack: () => void }) {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  useLiveRefresh(load);
 
   const handleSubmit = async () => {
     if (submitting) return;

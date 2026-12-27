@@ -1,4 +1,5 @@
 import { callAccess } from '../lib/callAccess';
+import { callVideoLayout, hasLiveVideo } from '../lib/callVideoState';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Animated, Dimensions, Modal, NativeModules, PanResponder, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -63,6 +64,8 @@ export default function CallOverlay({
   const [remoteStream, setRemoteStream] = useState<any>(null);
   const [muted, setMuted] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [remoteCameraEnabled, setRemoteCameraEnabled] = useState(true);
+  const [, refreshRemoteTracks] = useState(0);
   const [facingFront, setFacingFront] = useState(true);
   const [audioRoute, setActiveAudioRoute] = useState<AudioRoute>('earpiece');
   const [bluetoothAvailable, setBluetoothAvailable] = useState(false);
@@ -112,7 +115,9 @@ export default function CallOverlay({
         type,
         conversationId,
         targetUserId: partner.id,
-        payload: { callId: callIdRef.current, ...payload },
+        payload: { callId: callIdRef.current,
+          ...(['call.accepted', 'call.offer', 'call.answer', 'call.media'].includes(type) ? { cameraEnabled: modeRef.current === 'Video' && cameraEnabledRef.current } : {}),
+          ...payload },
       });
     },
     [conversationId, partner.id]
@@ -141,9 +146,10 @@ export default function CallOverlay({
           : false,
     });
     localRef.current = stream;
+    stream.getVideoTracks().forEach((track: any) => { track.enabled = cameraEnabledRef.current; });
+    stream.getAudioTracks().forEach((track: any) => { track.enabled = !mutedRef.current; });
     setLocalStream(stream);
-    setCameraEnabled(true);
-    cameraEnabledRef.current = true;
+    setCameraEnabled(cameraEnabledRef.current);
     setFacingFront(true);
     return stream;
   }, []);
@@ -172,8 +178,7 @@ export default function CallOverlay({
     localRef.current = stream;
     setLocalStream(stream);
     if (callMode === 'Video') setFacingFront(true);
-    setCameraEnabled(true);
-    cameraEnabledRef.current = true;
+    setCameraEnabled(cameraEnabledRef.current);
   }, []);
 
   const cleanup = useCallback(() => {
@@ -191,6 +196,7 @@ export default function CallOverlay({
     void stopCallAudio();
     setLocalStream(null);
     setRemoteStream(null);
+    setRemoteCameraEnabled(true);
     setMuted(false);
     mutedRef.current = false;
     setCameraEnabled(true);
@@ -209,12 +215,11 @@ export default function CallOverlay({
     // WhatsApp default when no Bluetooth connected: Video -> Speaker, Audio -> Earpiece.
     // If Bluetooth is ALREADY connected, native startCallAudio automatically continues via Bluetooth!
     const defaultSpeaker = callMode === 'Video';
-    setActiveAudioRoute(defaultSpeaker ? 'speaker' : 'earpiece');
     void startCallAudio(callMode, defaultSpeaker).then((state) => {
       setActiveAudioRoute(state.route);
       setBluetoothAvailable(state.bluetoothAvailable);
       setBluetoothName(state.bluetoothName);
-    });
+    }).catch(error => Alert.alert('Call audio unavailable', error instanceof Error ? error.message : 'Could not configure call audio.'));
   }, []);
 
   const createPeer = useCallback(
@@ -242,6 +247,7 @@ export default function CallOverlay({
         if (event.candidate) emit('call.ice', { candidate: event.candidate.toJSON() });
       };
       peer.ontrack = (event: any) => {
+        if (peerRef.current !== peer) return;
         let streamFromEvent = event.streams?.[0] ?? remoteRef.current;
         if (!streamFromEvent && RTCMediaStream) streamFromEvent = new RTCMediaStream();
         if (!streamFromEvent) return;
@@ -257,7 +263,11 @@ export default function CallOverlay({
         setRemoteStream(renderStream);
       };
       peer.onconnectionstatechange = () => {
-        if (peer.connectionState === 'connected') setCallPhase('connected');
+        if (peerRef.current !== peer) return;
+        if (peer.connectionState === 'connected') {
+          setCallPhase('connected');
+          emit('call.media', { requestState: true });
+        }
         if (peer.connectionState === 'failed') {
           Alert.alert(
             'Call could not connect',
@@ -303,6 +313,10 @@ export default function CallOverlay({
 
   const handleSignal = useCallback(
     async (signal: Signal) => {
+      if (signal.type === 'connected') {
+        if (phaseRef.current !== 'idle') emit('call.media', { requestState: true });
+        return;
+      }
       if (signal.conversationId !== conversationId) return;
       if (signal.type === 'call.locked') {
         if (signal.callId && signal.callId !== callIdRef.current) return;
@@ -324,6 +338,7 @@ export default function CallOverlay({
         }
         callIdRef.current = String(payload.callId ?? '');
         const incomingMode: CallMode = payload.mode === 'Video' ? 'Video' : 'Voice';
+        setRemoteCameraEnabled(incomingMode === 'Video' && payload.cameraEnabled !== false);
         videoAuthorizedRef.current = incomingMode === 'Video';
         modeRef.current = incomingMode;
         setMode(incomingMode);
@@ -336,6 +351,13 @@ export default function CallOverlay({
         return;
       }
       if (payload.callId !== callIdRef.current) return;
+      if (['call.media', 'call.accepted', 'call.offer', 'call.answer'].includes(signal.type) && typeof payload.cameraEnabled === 'boolean') {
+        setRemoteCameraEnabled(payload.cameraEnabled);
+      }
+      if (signal.type === 'call.media') {
+        if (payload.requestState === true) emit('call.media');
+        return;
+      }
       if (signal.type === 'call.accepted' && phaseRef.current === 'outgoing') {
         try {
           setCallPhase('connecting');
@@ -411,6 +433,25 @@ export default function CallOverlay({
 
   useEffect(() => connectRealtime((event) => { void handleSignal(event as Signal); }), [handleSignal]);
 
+  useEffect(() => {
+    const tracks = remoteStream?.getVideoTracks?.() ?? [];
+    const update = () => refreshRemoteTracks(value => value + 1);
+    for (const track of tracks) {
+      track.addEventListener?.('mute', update);
+      track.addEventListener?.('unmute', update);
+      track.addEventListener?.('ended', update);
+    }
+    remoteStream?.addEventListener?.('removetrack', update);
+    return () => {
+      for (const track of tracks) {
+        track.removeEventListener?.('mute', update);
+        track.removeEventListener?.('unmute', update);
+        track.removeEventListener?.('ended', update);
+      }
+      remoteStream?.removeEventListener?.('removetrack', update);
+    };
+  }, [remoteStream]);
+
   const startCall = useCallback(
     (callMode: CallMode) => {
       if (phaseRef.current !== 'idle') return;
@@ -433,7 +474,7 @@ export default function CallOverlay({
       if (callMode === 'Video') {
         void ensureLocalStream('Video').catch(() => {});
       }
-      sendRealtime({ type: 'call.invite', conversationId, targetUserId: partner.id, payload: { callId, mode: callMode } });
+      sendRealtime({ type: 'call.invite', conversationId, targetUserId: partner.id, payload: { callId, mode: callMode, cameraEnabled: callMode === 'Video' && cameraEnabledRef.current } });
       timeoutRef.current = setTimeout(() => {
         if (callIdRef.current === callId && phaseRef.current === 'outgoing') {
           emit('call.end');
@@ -495,9 +536,7 @@ export default function CallOverlay({
       void getAudioState().then((state) => {
         setBluetoothAvailable(state.bluetoothAvailable);
         setBluetoothName(state.bluetoothName);
-        if (state.route === 'bluetooth' || (audioRoute === 'bluetooth' && !state.bluetoothAvailable)) {
-          setActiveAudioRoute(state.route);
-        }
+        setActiveAudioRoute(state.route);
       });
     };
     const timer = setInterval(syncAudio, 2500);
@@ -531,22 +570,21 @@ export default function CallOverlay({
 
   const toggleSpeaker = () => {
     const target: AudioRoute = speakerOn ? (bluetoothAvailable ? 'bluetooth' : 'earpiece') : 'speaker';
-    setActiveAudioRoute(target);
     void setAudioRoute(target).then((state) => {
       setActiveAudioRoute(state.route);
       setBluetoothAvailable(state.bluetoothAvailable);
       setBluetoothName(state.bluetoothName);
-    });
+      if (!state.switched) Alert.alert('Audio output unchanged', 'The phone could not switch the call audio output. Try again or disconnect your headset.');
+    }).catch(error => Alert.alert('Could not switch speaker', error instanceof Error ? error.message : 'Please try again.'));
   };
 
   const toggleBluetooth = () => {
     if (bluetoothOn) {
-      setActiveAudioRoute('earpiece');
       void setAudioRoute('earpiece').then((state) => {
         setActiveAudioRoute(state.route);
         setBluetoothAvailable(state.bluetoothAvailable);
         setBluetoothName(state.bluetoothName);
-      });
+      }).catch(error => Alert.alert('Could not switch audio', error instanceof Error ? error.message : 'Please try again.'));
       return;
     }
     void setAudioRoute('bluetooth').then((state) => {
@@ -561,16 +599,17 @@ export default function CallOverlay({
           'Connect your Bluetooth earbuds, headset, or speaker in your phone settings to route call audio to Bluetooth.'
         );
       }
-    });
+    }).catch(error => Alert.alert('Could not switch Bluetooth', error instanceof Error ? error.message : 'Please try again.'));
   };
 
   const toggleCamera = () => {
-    const next = !cameraEnabled;
+    const next = !cameraEnabledRef.current;
     localRef.current?.getVideoTracks().forEach((track: any) => {
       track.enabled = next;
     });
     cameraEnabledRef.current = next;
     setCameraEnabled(next);
+    emit('call.media', { cameraEnabled: next });
   };
 
   const switchCallMode = useCallback(async () => {
@@ -646,19 +685,14 @@ export default function CallOverlay({
   // - Before remoteStream arrives: show local camera full-screen (zOrder=0) with ringing overlay
   // - Once remoteStream arrives: show remote full-screen (zOrder=0) + self camera in floating PiP (zOrder=1)
   // - Tapping the PiP swaps Main ↔ PiP!
-  const hasRemoteVideoTrack = Boolean(
-    remoteStream?.getVideoTracks?.().some((track: any) => track.readyState !== 'ended')
-  );
-  const hasBothStreams = isVideo && Boolean(remoteUrl) && hasRemoteVideoTrack;
-  const mainShowsLocal = isVideo && (!hasBothStreams || swapped);
+  const { hasBothStreams, mainShowsLocal, mainCameraOff, pipShowsLocal, pipCameraOff } = callVideoLayout({
+    isVideo, connected: phase === 'connected', hasRemoteStream: Boolean(remoteUrl),
+    remoteHasLiveVideo: hasLiveVideo(remoteStream), localCameraEnabled: cameraEnabled, remoteCameraEnabled, swapped,
+  });
   const mainStreamUrl = mainShowsLocal ? localUrl : remoteUrl;
   const mainMirror = mainShowsLocal ? facingFront : false;
-  const mainCameraOff = mainShowsLocal && !cameraEnabled;
-
-  const pipShowsLocal = !swapped;
   const pipStreamUrl = pipShowsLocal ? localUrl : remoteUrl;
   const pipMirror = pipShowsLocal ? facingFront : false;
-  const pipCameraOff = pipShowsLocal && !cameraEnabled;
 
   const pipPositionStyle =
     pipCorner === 'topLeft'
@@ -714,7 +748,7 @@ export default function CallOverlay({
         )}
 
         {/* Ringing / Connecting Overlay over self-camera preview (WhatsApp style) */}
-        {isVideo && !hasBothStreams && (
+        {isVideo && !hasBothStreams && !mainCameraOff && (
           <LinearGradient
             pointerEvents="none"
             colors={['rgba(18,6,14,0.72)', 'rgba(18,6,14,0.22)', 'rgba(18,6,14,0.78)']}

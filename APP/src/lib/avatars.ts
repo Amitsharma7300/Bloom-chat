@@ -1,6 +1,6 @@
 import type { Gender } from '../types/chat';
 
-export const AVATAR_COUNTS: Record<Gender, number> = { Man: 13, Woman: 10, Other: 1 };
+export const AVATAR_COUNTS: Record<Gender, number> = { Man: 14, Woman: 10, Other: 1 };
 
 export function avatarsForGender(gender: Gender): string[] {
   return Array.from({ length: AVATAR_COUNTS[gender] }, (_, index) => `bloom-avatar://${gender.toLowerCase()}/${index}`);

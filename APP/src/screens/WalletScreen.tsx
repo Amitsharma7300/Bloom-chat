@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import { useCreatorMode } from '../components/ThemedPrimitives';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
@@ -41,13 +42,14 @@ export default function WalletScreen({ friends, people, onBack, onOpenCreator, o
   const [createVoucherNote, setCreateVoucherNote] = useState('');
   const [lastCreatedCode, setLastCreatedCode] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (silent = false) => {
     try {
       setData(await api.getCoinWallet());
     } catch (error) {
-      Alert.alert('Wallet unavailable', error instanceof Error ? error.message : 'Please try again.');
+      if (!silent) Alert.alert('Wallet unavailable', error instanceof Error ? error.message : 'Please try again.');
     }
   }, []);
+  useLiveRefresh(() => load(true));
 
   useEffect(() => { void load(); }, [load]);
 

@@ -38,6 +38,11 @@ try {
   assert.equal((await quote(a, b)).data.cost, 0);
   const first = await send(a, b, { body: 'word '.repeat(200), clientRequestId: 'first-mail-001' });
   assert.equal(first.status, 201); assert.equal(first.data.chargedCoins, 0);
+  const direct = await call(`/mail/${first.data.mailId}`, 'GET', null, b.token);
+  assert.equal(direct.status, 200);
+  assert.equal(direct.data.mail.body, 'word '.repeat(200).trim());
+  assert.equal(direct.data.mail.subject, '');
+  assert.equal((await call(`/mail/${first.data.mailId}`, 'GET', null, c.token)).status, 404, 'Unrelated user cannot open mail notification target');
   assert.equal((await quote(a, b)).data.cost, 10);
   assert.equal((await send(a, b)).status, 409, 'Unconfirmed price must not charge');
   assert.equal((await send(a, b, { expectedCost: 10 })).status, 402, 'Insufficient coins must not send');
@@ -45,6 +50,7 @@ try {
   assert.equal((await send(a, c, { body: 'word '.repeat(200), subject: 'Extra' })).status, 400, 'Subject counts toward limit');
   assert.equal((await quote(a, c)).data.cost, 0, 'Failed validation must not use free mail');
   await call(`/mail/${first.data.mailId}`, 'DELETE', null, b.token);
+  assert.equal((await call(`/mail/${first.data.mailId}`, 'GET', null, b.token)).status, 404);
   assert.equal((await quote(a, b)).data.cost, 10, 'Deletion must not reset free allowance');
   const replayFree = await send(a, b, { body: 'word '.repeat(200), clientRequestId: 'first-mail-001' });
   assert.equal(replayFree.data.duplicate, true);

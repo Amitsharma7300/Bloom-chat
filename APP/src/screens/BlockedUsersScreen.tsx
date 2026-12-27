@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -19,16 +20,17 @@ export default function BlockedUsersScreen({ onBack, onUnblocked }: Props) {
   const [query, setQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       setBlocked(await api.getBlockedUsers());
     } catch (error) {
-      Alert.alert('Could not load blocked users', error instanceof Error ? error.message : 'Please try again.');
+      if (!silent) Alert.alert('Could not load blocked users', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setLoading(false);
     }
   }, []);
+  useLiveRefresh(() => load(true));
 
   useEffect(() => { void load(); }, [load]);
 

@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import { useCreatorMode } from '../components/ThemedPrimitives';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
@@ -5,10 +6,9 @@ import { ScrollView, Text, TouchableOpacity, View } from '../components/ThemedPr
 import { Ionicons } from '../components/ThemedPrimitives';
 import { LinearGradient } from '../components/ThemedPrimitives';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { MailboxType, NotificationItem, Partner } from '../types/chat';
+import { NotificationItem, Partner } from '../types/chat';
 import PersonAvatar from '../components/PersonAvatar';
 import ReportModal from '../components/ReportModal';
-import UserProfileModal from '../components/UserProfileModal';
 import { palette, shadow } from '../constants/theme';
 import * as api from '../lib/api';
 
@@ -166,40 +166,18 @@ function notifMeta(kind: string): { icon: keyof typeof Ionicons.glyphMap; bg: st
   }
 }
 
-export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenLikes, onOpenMailbox, premium = false, onAddFriend, onUnfriend, onOpenChat, onBlock, onUpgradePremium, onCoinsSent }: {
+export function NotificationsScreen({ onOpenNotification, onBack, onAllRead }: {
   onBack: () => void;
   onAllRead?: () => void;
-  onOpenRequests?: () => void;
-  onOpenLikes?: () => void;
-  onOpenMailbox?: (mailbox: MailboxType) => void;
-  premium?: boolean;
-  onAddFriend?: (partner: Partner) => void | Promise<void>;
-  onUnfriend?: (partner: Partner) => void | Promise<void>;
-  onOpenChat?: (partner: Partner) => void;
-  onBlock?: (partner: Partner) => void | Promise<void>;
-  onUpgradePremium?: () => void;
-  onCoinsSent?: () => void;
+  onOpenNotification: (item: NotificationItem) => void;
 }) {
   const insets = useSafeAreaInsets();
   const creatorMode = useCreatorMode();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedProfile, setSelectedProfile] = useState<Partner | null>(null);
 
-  const openActorProfile = async (actorId: string | null) => {
-    if (!actorId) return;
-    try { setSelectedProfile(await api.getUserProfile(actorId)); } catch { Alert.alert('Profile unavailable', 'Please try again.'); }
-  };
-
-  const openNotification = (kind: string) => {
-    if (kind === 'friend_request') onOpenRequests?.();
-    else if (kind === 'dating_like' || kind === 'dating_mutual' || kind === 'friend_accepted') onOpenLikes?.();
-    else if (kind === 'general_mail') onOpenMailbox?.('general');
-    else if (kind === 'creator_mail') onOpenMailbox?.('creator');
-  };
-
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await api.getNotifications();
       setItems(res.notifications);
@@ -209,6 +187,7 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
       setLoading(false);
     }
   }, [creatorMode]);
+  useLiveRefresh(() => load(true));
 
   useEffect(() => { void load(); }, [load]);
 
@@ -218,7 +197,11 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
     onAllRead?.();
   };
 
-  const visibleItems = items.filter(item => creatorMode || item.kind !== 'creator_mail');
+  const openNotification = (item: NotificationItem) => {
+    setItems(current => current.map(value => value.id === item.id ? { ...value, readAt: value.readAt ?? new Date().toISOString() } : value));
+    onOpenNotification(item);
+  };
+  const visibleItems = items.filter(item => item.kind !== 'chat_message' && (creatorMode || item.kind !== 'creator_mail'));
   return (
     <View style={[styles.notifications, { paddingTop: insets.top + 9 }]}>
       <View style={styles.notificationHeader}>
@@ -240,7 +223,7 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
         <View style={styles.emptyNotifications}>
           <Ionicons name="notifications-off-outline" size={34} color={palette.coral} />
           <Text style={styles.emptyTitle}>No notifications yet</Text>
-          <Text style={styles.emptyBody}>Friend requests, messages, Coin transfers, and Dating Card matches will appear here.</Text>
+          <Text style={styles.emptyBody}>Friend requests, likes, mail, Coin transfers, and other alerts will appear here.</Text>
         </View>
       ) : (
         <ScrollView contentContainerStyle={styles.notificationList} showsVerticalScrollIndicator={false}>
@@ -249,14 +232,14 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
             const unread = !item.readAt;
             return (
               <View key={item.id} style={[styles.notificationRow, unread && styles.notificationUnread]}>
-                <TouchableOpacity onPress={() => openNotification(item.kind)} activeOpacity={0.8} style={[styles.notificationIcon, { backgroundColor: meta.bg }]}>
+                <TouchableOpacity onPress={() => openNotification(item)} activeOpacity={0.8} style={[styles.notificationIcon, { backgroundColor: meta.bg }]}>
                   <Ionicons name={meta.icon} size={20} color={meta.color} />
                 </TouchableOpacity>
                 <View style={{ flex: 1 }}>
-                  <TouchableOpacity disabled={!item.actorId} onPress={() => { void openActorProfile(item.actorId); }}>
+                  <TouchableOpacity onPress={() => openNotification(item)}>
                     <Text style={styles.notificationItemTitle}>{item.title}</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => openNotification(item.kind)} activeOpacity={0.8}>
+                  <TouchableOpacity onPress={() => openNotification(item)} activeOpacity={0.8}>
                     <Text style={styles.notificationBody}>{item.body}</Text>
                     <Text style={styles.notificationTime}>{new Date(item.createdAt).toLocaleString()}</Text>
                   </TouchableOpacity>
@@ -267,18 +250,6 @@ export function NotificationsScreen({ onBack, onAllRead, onOpenRequests, onOpenL
           })}
         </ScrollView>
       )}
-      <UserProfileModal
-        partner={selectedProfile}
-        visible={selectedProfile !== null}
-        premium={premium}
-        onClose={() => setSelectedProfile(null)}
-        onAddFriend={onAddFriend}
-        onUnfriend={onUnfriend}
-        onOpenChat={onOpenChat}
-        onBlock={onBlock}
-        onUpgradePremium={onUpgradePremium}
-        onCoinsSent={onCoinsSent}
-      />
     </View>
   );
 }

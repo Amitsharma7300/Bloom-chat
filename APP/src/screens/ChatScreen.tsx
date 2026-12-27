@@ -1,6 +1,9 @@
 import { callAccess } from '../lib/callAccess';
+import { isChatAtBottom, oneViewLabel } from '../lib/chatPresentation';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Image, Modal, StyleSheet } from 'react-native';
+import { Alert, AppState, Image, Modal, Platform, StyleSheet } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
+import ChatVideo from '../components/ChatVideo';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from '../components/ThemedPrimitives';
@@ -135,9 +138,20 @@ export default function ChatScreen({
   useScreenProtection(`chat-${conversationId}`, true);
 
   const scrollRef = useRef<import('react-native').ScrollView>(null);
+  const followLatest = useRef(true);
+  const [showScrollDown, setShowScrollDown] = useState(false);
+  const jumpToLatest = () => {
+    followLatest.current = true;
+    setShowScrollDown(false);
+    scrollRef.current?.scrollToEnd({ animated: false });
+  };
   useEffect(() => {
-    if (!keyboard.visible) return;
-    const t = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+    followLatest.current = true;
+    setShowScrollDown(false);
+  }, [conversationId]);
+  useEffect(() => {
+    if (!keyboard.visible || !followLatest.current) return;
+    const t = setTimeout(() => { if (followLatest.current) scrollRef.current?.scrollToEnd({ animated: false }); }, 80);
     return () => clearTimeout(t);
   }, [keyboard.visible]);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -154,7 +168,7 @@ export default function ChatScreen({
   const [partnerTyping, setPartnerTyping] = useState(false);
   const [callRequest, setCallRequest] = useState<CallRequest | null>(null);
   const [oneView, setOneView] = useState(false);
-  const [oneViewContent, setOneViewContent] = useState<{ text: string; image: string | null } | null>(null);
+  const [oneViewContent, setOneViewContent] = useState<{ text: string; image: string | null; video?: string | null; once?: boolean } | null>(null);
   const [pendingPhoto, setPendingPhoto] = useState<{ uri: string; base64: string } | null>(null);
   const openingOneView = useRef(false);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -218,6 +232,13 @@ export default function ChatScreen({
     }).catch(() => {});
 
     const disconnect = api.connectRealtime((event) => {
+      if (event.type === 'connected' || event.type === 'app.active') {
+        void api.getConversationDetails(conversationId).then(details => {
+          if (!active) return;
+          setMessages(details.messages.map(toLocalMessage));
+          void api.markConversationRead(conversationId).catch(() => {});
+        }).catch(() => {});
+      }
       if (event.type === 'message.created' && event.message?.conversationId === conversationId) {
         setPartnerTyping(false);
         setMessages((current) =>
@@ -312,7 +333,7 @@ export default function ChatScreen({
         setMessages((current) =>
           current.map((item) => (item.id === message.id ? { ...item, viewedAt: new Date().toISOString() } : item))
         );
-        if (AppState.currentState === 'active') setOneViewContent({ text: payload.text, image: payload.image });
+        if (AppState.currentState === 'active') setOneViewContent({ text: payload.text, image: payload.image, video: payload.video, once: true });
       })
       .catch((error) => {
         const unavailable = error instanceof api.ApiError && (error.status === 410 || error.status === 404);
@@ -353,6 +374,47 @@ export default function ChatScreen({
     } catch (error) {
       Alert.alert('Photo not sent', error instanceof Error ? error.message : 'Please try again.');
     }
+  };
+
+  const shareVideo = async () => {
+    closeSheet();
+    if (sending) return;
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) { Alert.alert('Permission needed', 'Allow video access to share a video.'); return; }
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['videos'] });
+      const asset = result.assets?.[0];
+      if (result.canceled || !asset) return;
+      let size = asset.fileSize ?? asset.file?.size;
+      if (!size && Platform.OS !== 'web') {
+        const info = await FileSystem.getInfoAsync(asset.uri);
+        if (info.exists) size = info.size;
+      }
+      if (!size || size > 4_000_000) throw new Error('Choose a video under 4 MB.');
+      const mime = asset.mimeType || (asset.uri.toLowerCase().endsWith('.mov') ? 'video/quicktime' : asset.uri.toLowerCase().endsWith('.webm') ? 'video/webm' : 'video/mp4');
+      if (!['video/mp4', 'video/quicktime', 'video/webm'].includes(mime)) throw new Error('Choose an MP4, MOV or WebM video.');
+      const base64 = Platform.OS === 'web'
+        ? await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(',')[1]);
+            reader.onerror = () => reject(new Error('Could not read video'));
+            if (asset.file) reader.readAsDataURL(asset.file); else reject(new Error('Could not read video'));
+          })
+        : await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+      setSending(true);
+      const message = await api.sendVideo(conversationId, `data:${mime};base64,${base64}`, oneView);
+      setMessages(current => current.some(item => item.id === message.id) ? current : [...current, toLocalMessage(message)]);
+      setOneView(false);
+    } catch (error) { Alert.alert('Video not sent', error instanceof Error ? error.message : 'Please try again.'); }
+    finally { setSending(false); }
+  };
+
+  const openVideo = async (message: Message) => {
+    if (message.oneView) { openOneView(message); return; }
+    try {
+      const { video } = await api.getVideo(conversationId, message.id);
+      if (AppState.currentState === 'active') setOneViewContent({ text: '', image: null, video });
+    } catch (error) { Alert.alert('Video unavailable', error instanceof Error ? error.message : 'Please try again.'); }
   };
 
   const sendPendingPhoto = async (sendOnce: boolean) => {
@@ -543,20 +605,32 @@ export default function ChatScreen({
               </View>
             </View>
           ) : (
+            <View style={styles.messages}>
             <ScrollView
               ref={scrollRef}
               style={styles.messages}
               contentContainerStyle={styles.messagesContent}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
-              onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
+              onScrollBeginDrag={() => { followLatest.current = false; }}
+              onScroll={({ nativeEvent: { contentOffset, layoutMeasurement, contentSize } }) => {
+                const atBottom = isChatAtBottom(contentOffset.y, layoutMeasurement.height, contentSize.height);
+                followLatest.current = atBottom;
+                setShowScrollDown(!atBottom);
+              }}
+              scrollEventThrottle={16}
+              onLayout={() => { if (followLatest.current) scrollRef.current?.scrollToEnd({ animated: false }); }}
+              onContentSizeChange={() => {
+                if (followLatest.current) scrollRef.current?.scrollToEnd({ animated: false });
+                else setShowScrollDown(true);
+              }}
               showsVerticalScrollIndicator={false}
             >
               <Text style={styles.today}>TODAY</Text>
               {messages.map((message) => (
               <TouchableOpacity
-                disabled={!message.oneView || message.mine || Boolean(message.viewedAt)}
-                onPress={() => openOneView(message)}
+                disabled={message.oneView ? message.mine || Boolean(message.viewedAt) : message.type !== 'video'}
+                onPress={() => message.type === 'video' ? void openVideo(message) : openOneView(message)}
                 key={message.id}
                 style={[styles.messageRow, message.mine ? styles.mineRow : styles.theirRow]}
               >
@@ -565,7 +639,7 @@ export default function ChatScreen({
                   <LinearGradient colors={['#B64664', '#7D1534']} style={[styles.bubble, styles.mineBubble]}>
                     {message.type === 'image' && !message.oneView && <PhotoPreview conversationId={conversationId} messageId={message.id} />}
                     {(message.oneView || message.type !== 'image') && <Text style={styles.mineText}>
-                      {message.oneView ? (message.viewedAt ? 'One View opened' : 'One View photo sent') : message.text}
+                      {message.oneView ? oneViewLabel(message.type, Boolean(message.viewedAt)) : message.type === 'video' ? 'Play' : message.text}
                     </Text>}
                     <View style={styles.meta}>
                       <Text style={styles.mineTime}>{message.time}</Text>
@@ -576,7 +650,7 @@ export default function ChatScreen({
                   <View style={[styles.bubble, styles.theirBubble]}>
                     {message.type === 'image' && !message.oneView && <PhotoPreview conversationId={conversationId} messageId={message.id} />}
                     {(message.oneView || message.type !== 'image') && <Text style={styles.theirText}>
-                      {message.oneView ? (message.viewedAt ? 'One View opened' : 'Tap to view once') : message.text}
+                      {message.oneView ? oneViewLabel(message.type, Boolean(message.viewedAt)) : message.type === 'video' ? 'Play' : message.text}
                     </Text>}
                     <Text style={styles.theirTime}>{message.time}</Text>
                   </View>
@@ -593,6 +667,10 @@ export default function ChatScreen({
               </View>
               )}
             </ScrollView>
+            {showScrollDown && <TouchableOpacity accessibilityRole="button" accessibilityLabel="Scroll to latest messages" onPress={jumpToLatest} style={styles.scrollDown}>
+              <Ionicons name="arrow-down" size={23} color={palette.coral} />
+            </TouchableOpacity>}
+            </View>
           )}
 
           <View style={styles.nextBar}>
@@ -728,6 +806,7 @@ export default function ChatScreen({
                   {[
                     ['camera', 'Camera'],
                     ['image', 'Picture'],
+                    ['videocam', 'Video'],
                     ['wallet', 'Send Coins'],
                   ].map(([icon, label]) => (
                     <TouchableOpacity
@@ -736,6 +815,8 @@ export default function ChatScreen({
                         if (label === 'Send Coins') {
                           closeSheet();
                           setProfileOpen(true);
+                        } else if (label === 'Video') {
+                          void shareVideo();
                         } else {
                           void shareImage(label === 'Camera' ? 'camera' : 'library');
                         }
@@ -804,14 +885,14 @@ export default function ChatScreen({
 
       <Modal visible={oneViewContent !== null} transparent animationType="fade" onRequestClose={() => setOneViewContent(null)}>
         <View style={styles.oneViewShade}>
-          <Text style={styles.oneViewTitle}>One View · Protected</Text>
-          {oneViewContent?.image ? (
+          <Text style={styles.oneViewTitle}>{oneViewContent?.video ? 'Video' : oneViewContent?.image ? 'Photo' : 'Message'}</Text>
+          {oneViewContent?.video ? <ChatVideo source={oneViewContent.video} /> : oneViewContent?.image ? (
             <Image source={{ uri: oneViewContent.image }} resizeMode="contain" style={styles.oneViewImage} />
           ) : (
             <Text style={styles.oneViewText}>{oneViewContent?.text}</Text>
           )}
           <TouchableOpacity accessibilityRole="button" onPress={() => setOneViewContent(null)} style={styles.oneViewClose}>
-            <Text style={styles.oneViewCloseText}>Close and delete</Text>
+            <Text style={styles.oneViewCloseText}>{oneViewContent?.once ? 'Close and delete' : 'Close'}</Text>
           </TouchableOpacity>
         </View>
       </Modal>
@@ -932,6 +1013,7 @@ const styles = StyleSheet.create({
   action: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
   actionLabel: { color: palette.inkSoft, fontSize: 8.5, fontWeight: '800' },
   messages: { flex: 1 },
+  scrollDown: { position: 'absolute', right: 18, bottom: 14, width: 44, height: 44, borderRadius: 22, backgroundColor: palette.surface, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: palette.coral, elevation: 5 },
   messagesContent: { paddingHorizontal: 14, paddingVertical: 15 },
   today: { color: palette.inkMuted, fontSize: 8.5, fontWeight: '900', letterSpacing: 1, alignSelf: 'center', marginBottom: 11 },
   messageRow: { maxWidth: '87%', marginVertical: 5, flexDirection: 'row', alignItems: 'flex-end', gap: 5 },

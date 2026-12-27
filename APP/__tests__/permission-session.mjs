@@ -71,3 +71,17 @@ for (const state of [granted, blocked, unsupported]) {
   assert.deepEqual(requests, [], 'Granted, blocked, and unsupported location must not auto prompt');
 }
 console.log('Dashboard location: automatic request, grant, denial, blocked access, and duplicate prevention passed.');
+
+// Each new identity must acquire location even when the OS grant survives account deletion.
+let savedLocations = 0;
+requests = [];
+states = { location: granted, notifications: granted };
+session = new PermissionSession(adapter, async kind => { if (kind === 'location') savedLocations++; });
+await session.next({ requestLocation: true });
+await session.next({ requestLocation: true });
+assert.equal(savedLocations, 1);
+session = new PermissionSession(adapter, async kind => { if (kind === 'location') savedLocations++; });
+await session.next({ requestLocation: true });
+assert.equal(savedLocations, 2, 'Fresh identity must save its own location with an existing OS grant');
+assert.deepEqual(requests, [], 'Existing OS grants must not trigger another native dialog');
+console.log('Fresh account: existing location grant saves GPS again without duplicate native prompts.');

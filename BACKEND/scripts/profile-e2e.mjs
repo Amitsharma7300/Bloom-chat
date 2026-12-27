@@ -49,7 +49,7 @@ try {
   assert.equal(updated.status, 200);
   assert.equal(updated.data.user.pictureSelected, true);
   for (const [account, gender] of [[session, 'woman'], [(await call('/sessions', 'POST', { termsAccepted: true, gender: 'Man' })).data, 'man']]) {
-    const count = gender === 'man' ? 13 : 10;
+    const count = gender === 'man' ? 14 : 10;
     for (let index = 0; index < count; index++) {
       const avatar = `bloom-avatar://${gender}/${index}`;
       const selected = await call('/me/picture', 'PATCH', { picture: avatar }, account.token);

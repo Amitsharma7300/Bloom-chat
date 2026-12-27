@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import { useCreatorMode } from '../components/ThemedPrimitives';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Modal, StyleSheet } from 'react-native';
@@ -52,19 +53,20 @@ export default function DatingCardsScreen({
   const [profileOpen, setProfileOpen] = useState(false);
   const [mutualPartner, setMutualPartner] = useState<Partner | null>(null);
 
-  const loadCards = useCallback(async () => {
-    setLoading(true);
+  const loadCards = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await api.getDatingCards();
       setCards(res.cards);
       setDateLabel(res.date);
       setTotalToday(res.totalToday);
     } catch (error) {
-      Alert.alert('Could not load Dating Cards', error instanceof Error ? error.message : 'Please try again.');
+      if (!silent) Alert.alert('Could not load Dating Cards', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setLoading(false);
     }
   }, []);
+  useLiveRefresh(() => loadCards(true));
 
   useEffect(() => { void loadCards(); }, [loadCards]);
 

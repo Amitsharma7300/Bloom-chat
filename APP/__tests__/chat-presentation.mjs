@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import ts from 'typescript';
+const source = await readFile(new URL('../src/lib/chatPresentation.ts', import.meta.url), 'utf8');
+const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
+const { oneViewLabel, isChatAtBottom } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+assert.equal(oneViewLabel('video', false), 'Play');
+assert.equal(oneViewLabel('image', false), 'View');
+assert.equal(oneViewLabel('text', false), 'View');
+assert.equal(oneViewLabel('video', true), 'Opened');
+assert.equal(isChatAtBottom(0, 600, 300), true);
+assert.equal(isChatAtBottom(1300, 600, 2000), false);
+assert.equal(isChatAtBottom(1400, 600, 2000), true);
+assert.equal(isChatAtBottom(1390, 600, 2000), false, 'Scrolling up even slightly must stop following');
+assert.equal(isChatAtBottom(1400, 600, 2100), false);
+assert.equal(isChatAtBottom(-80, 600, 2000), false);
+console.log('Chat: Play/View labels, opened content and scroll boundaries passed.');
