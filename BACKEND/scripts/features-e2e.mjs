@@ -200,7 +200,8 @@ try {
   ensure((await req('/api/v1/mail', 'POST', { recipientId: userB.user.id, subject: 'Hidden', body: 'Mode check', mailboxType: 'creator' }, authA)).status === 403, 'Creator mail visible outside Creator Mode');
   await req('/api/v1/me/mode', 'PATCH', { mode: 'creator' }, authA);
   await req('/api/v1/me/mode', 'PATCH', { mode: 'creator' }, authB);
-  const creatorMailRes = await req('/api/v1/mail', 'POST', { recipientId: userB.user.id, subject: 'Collab', body: 'For your creator inbox!', mailboxType: 'creator' }, authA);
+  db.prepare('INSERT INTO coin_wallets(user_id,purchased_coins) VALUES (?,10) ON CONFLICT(user_id) DO UPDATE SET purchased_coins=purchased_coins+10').run(userA.user.id);
+  const creatorMailRes = await req('/api/v1/mail', 'POST', { recipientId: userB.user.id, subject: 'Collab', body: 'For your creator inbox!', mailboxType: 'creator', expectedCost: 10 }, authA);
   ensure(creatorMailRes.status === 201, 'Creator mail failed for verified creator');
 
   await req('/api/v1/me/mode', 'PATCH', { mode: 'user' }, authB);

@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import PermissionFlow from './src/components/PermissionFlow';
+import PushNotifications from './src/components/PushNotifications';
+import type { NotificationTarget } from './src/lib/notificationTarget';
 import ProfileReminder from './src/components/ProfileReminder';
 import CreatorRequirementsScreen, { CreatorSection } from './src/screens/CreatorRequirementsScreen';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -102,7 +104,6 @@ export default function App() {
   const [creatorSection, setCreatorSection] = useState<CreatorSection>('criteria');
   const [modeSwitching, setModeSwitching] = useState(false);
   const [permissionsReady, setPermissionsReady] = useState(false);
-  const [editProfileInitially, setEditProfileInitially] = useState(false);
   const [screen, setScreen] = useState<Screen>(initialScreen);
   const [launchStep, setLaunchStep] = useState<LaunchStep>(null);
   const [returningGenderCheck, setReturningGenderCheck] = useState(false);
@@ -255,6 +256,39 @@ export default function App() {
     setOutgoingRequestProfiles(requests.outgoingProfiles ?? []);
     void refreshCountsAndUser();
   }, [refreshCountsAndUser]);
+
+  const openPushNotification = async (target: NotificationTarget) => {
+    const generation = sessionGeneration.current;
+    void refreshData().catch(showError);
+    if (target.screen === 'conversation' && target.conversationId) {
+      try {
+        const items = await api.getConversations();
+        const item = items.find(conversation => conversation.id === target.conversationId);
+        if (generation !== sessionGeneration.current) return;
+        if (!item) { navigateTo('chats'); return; }
+        const { invitation } = target.callId ? await api.getCallInvitation(item.id) : { invitation: null };
+        if (generation !== sessionGeneration.current) return;
+        setConversations(items); setPartner(item.partner); setRandomChat(false);
+        conversationIdRef.current = item.id; setConversationId(item.id); setConversationCreatedAt(item.createdAt);
+        setPendingCallMode(undefined);
+        if (invitation && invitation.callId === target.callId && invitation.expiresAt > Date.now()) {
+          setIncomingConversationId(item.id); setIncomingCall({ callId: invitation.callId, mode: invitation.mode });
+        } else { setIncomingConversationId(null); setIncomingCall(null); }
+        navigateTo('chat');
+      } catch (error) { showError(error); }
+      return;
+    }
+    if (target.screen === 'requests') { setFriendsInitialView('Requests'); navigateTo('friends'); }
+    else if (target.screen === 'chats') { setFriendsInitialView('Chats'); navigateTo('chats'); }
+    else if (target.screen === 'liked') { setLikedInitialTab('received'); navigateTo('liked'); }
+    else if (target.screen === 'creator_mailbox') navigateTo(user?.appMode === 'creator' ? 'creator_mailbox' : 'notifications');
+    else if (target.screen === 'conversation') navigateTo('chats');
+    else navigateTo(target.screen);
+  };
+
+  useEffect(() => api.onRelationshipChanged((_partnerId, source) => {
+    if (source === 'local') void refreshData().catch(showError);
+  }), [refreshData, showError]);
 
   const refreshFriendsAndRequests = useCallback(async () => {
     const generation = sessionGeneration.current;
@@ -836,10 +870,10 @@ export default function App() {
   else if (screen === 'end' && partner) content = <EndChatScreen partner={partner} conversationId={conversationId ?? undefined} onNext={nextMatch} onBack={handleBack} onHome={goHome} onBlock={blockPartner} />;
   else if (screen === 'chats' || screen === 'friends') content = <FriendsScreen key={`chats-unified-${friendsInitialView}`} initialView={friendsInitialView} premium={premium} people={friends} requests={incomingRequests} sentRequests={outgoingRequestProfiles} conversations={friendConversations} onAcceptRequest={acceptFriend} onDeclineRequest={declineFriend} onBack={handleBack} onOpenChat={openFriendChat} onOpenBlocked={() => navigateTo('blocked')} onAddFriend={addFriend} onUnfriend={(person) => { setFriends((current) => current.filter((item) => item.id !== person.id)); setConversations((current) => current.filter((item) => item.partner.id !== person.id)); }} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'create') content = <ComingSoonScreen onBack={handleBack} />;
-  else if (screen === 'search') content = <PeopleScreen key="search" title="Explore" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'suggestions') content = <PeopleScreen key="suggestions" title="Add New Friend" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'search') content = <PeopleScreen incomingRequestIds={incomingRequests.map(person => person.id)} onAcceptRequest={acceptFriend} key="search" title="Explore" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'suggestions') content = <PeopleScreen incomingRequestIds={incomingRequests.map(person => person.id)} onAcceptRequest={acceptFriend} key="suggestions" title="Add New Friend" premium={premium} people={people} outgoingRequests={outgoingRequests} approvedFriendIds={approvedFriendIds} onBack={handleBack} onOpenChat={openFriendChat} onAddFriend={addFriend} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onOpenNearby={() => navigateTo('nearby')} onOpenDating={() => navigateTo('dating')} onOpenHistory={() => navigateTo('history')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'nearby' && user) content = <NearbyScreen user={user} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onUserUpdate={setUser} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
-  else if (screen === 'dating') content = <DatingCardsScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
+  else if (screen === 'dating') content = <DatingCardsScreen incomingRequestIds={incomingRequests.map(person => person.id)} onAcceptRequest={acceptFriend} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'history') content = <MatchHistoryScreen premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onUpgradePremium={() => openPlans('upgrade')} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'liked') content = <LikedScreen key={`liked-${likedInitialTab}`} initialTab={likedInitialTab} premium={premium} approvedFriendIds={approvedFriendIds} outgoingRequests={outgoingRequests} onBack={handleBack} onAddFriend={addFriend} onOpenChat={openFriendChat} onBlock={blockPartner} onUpgradePremium={() => openPlans('upgrade')} onCoinsSent={() => { void refreshCountsAndUser(); }} />;
   else if (screen === 'review') content = <ReviewScreen onBack={handleBack} />;
@@ -906,7 +940,6 @@ export default function App() {
   );
   else if (screen === 'profile' && user) content = (
     <ProfileScreen
-      editInitially={editProfileInitially}
       user={user}
       unreadGeneralMail={unreadGeneralMail}
       unreadCreatorMail={unreadCreatorMail}
@@ -922,7 +955,7 @@ export default function App() {
       onOpenFaq={() => navigateTo('faqs')}
     />
   );
-  else if (screen === 'creator_requirements' && user) content = <CreatorRequirementsScreen section={creatorSection} user={user} onBack={handleBack} onVerification={() => navigateTo('creator')} onProfile={() => { setEditProfileInitially(true); navigateTo('profile'); }} onSubscribe={() => openPlans('upgrade')} />;
+  else if (screen === 'creator_requirements' && user) content = <CreatorRequirementsScreen section={creatorSection} user={user} onBack={handleBack} onVerification={() => navigateTo('creator')} onProfile={() => navigateTo('profile')} onSubscribe={() => openPlans('upgrade')} />;
   else if (screen === 'creator' && user) content = (
     <CreatorScreen
       unreadCreatorMail={unreadCreatorMail}
@@ -1126,7 +1159,8 @@ export default function App() {
             />
 
             {user && <PermissionFlow key={user.id} userId={user.id} enabled={launchStep === null && screen !== 'splash'} onUserUpdate={setUser} onReady={() => setPermissionsReady(true)} />}
-            {user && <ProfileReminder user={user} onUserUpdate={setUser} enabled={permissionsReady && screen === 'home' && launchStep === null && !menuOpen && !preferenceOpen && !adWarning} onComplete={() => { setEditProfileInitially(true); navigateTo('profile'); }} />}
+            {user && <PushNotifications key={`push-${user.id}`} userId={user.id} enabled={permissionsReady && launchStep === null && screen !== 'splash'} onOpen={target => { void openPushNotification(target); }} onReceived={() => { void refreshData().catch(() => {}); }} />}
+            {user && <ProfileReminder user={user} onUserUpdate={setUser} enabled={permissionsReady && screen === 'home' && launchStep === null && !menuOpen && !preferenceOpen && !adWarning} onComplete={() => navigateTo('profile')} />}
             <MenuDrawer
               mode={user?.appMode ?? 'user'}
               switching={modeSwitching}

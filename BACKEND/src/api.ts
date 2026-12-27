@@ -7,6 +7,7 @@ import { createNotification, isApprovedCreator, isPremium, privateUser, publicUs
 import { callUnlockStatus, createMessage, disconnectDeletedUser, expireChats, isMatching, isUserOnline, leaveMatchQueue, matchingConversation, publishToUser, queueMatch, releaseMatch, reserveMatch, waitingUsers } from './realtime.js';
 import { adAccessForMatch, advertisingApi, clearAdStateOnPremium, recordCompletedConversation } from './advertising.js';
 import { coinBillingApi, coinsApi, creatorApi } from './creator.js';
+import { mailQuote, mailWords, MAIL_WORD_LIMIT } from './mailPolicy.js';
 
 export const api = Router();
 
@@ -20,6 +21,8 @@ const REPORT_CATEGORIES = [
   'Spam or Scam',
   'Other',
 ] as const;
+
+const AVATAR_COUNTS = { Man: 13, Woman: 10, Other: 1 } as const;
 
 const sessionSchema = z.object({
   termsAccepted: z.literal(true),
@@ -92,7 +95,7 @@ api.post('/sessions', (request, response) => {
   const timestamp = now();
   const bloomId = newBloomId();
   const name = body.name ?? newDisplayName();
-  const avatar = `bloom-avatar://${body.gender.toLowerCase()}/${body.gender === 'Other' ? 0 : Number.parseInt(userId.slice(-1), 16) % 2}`;
+  const avatar = `bloom-avatar://${body.gender.toLowerCase()}/${crypto.randomInt(AVATAR_COUNTS[body.gender])}`;
   db.prepare(`INSERT INTO users (id, token_hash, bloom_id, name, avatar, gender, interests, points, created_at, updated_at, name_confirmed) VALUES (?, ?, ?, ?, ?, ?, '[]', 120, ?, ?, ?)`)
     .run(userId, tokenHash(rawToken), bloomId, name, avatar, body.gender, timestamp, timestamp, Number(Boolean(body.name)));
   response.status(201).json({ token: rawToken, user: privateUser(refreshUser(userId)) });
@@ -130,6 +133,36 @@ api.use('/creator', creatorApi);
 api.use('/coins', coinsApi);
 
 api.get('/me', (request, response) => response.json({ user: privateUser(auth(request)) }));
+const pushTokenSchema = z.string().max(250).regex(/^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]+\]$/);
+api.post('/me/push-devices', (request, response) => {
+  const body = parse(z.object({ token: pushTokenSchema, platform: z.enum(['android', 'ios']), userId: z.string().min(1) }).strict(), request.body, response);
+  if (!body) return;
+  const user = auth(request);
+  if (body.userId !== user.id) return response.status(403).json({ error: 'Session changed; retry notification registration' });
+  db.transaction(() => {
+    // Reassigning a phone must discard notifications queued for its previous account.
+    db.prepare('DELETE FROM push_deliveries WHERE token=? AND notification_id IN (SELECT id FROM notifications WHERE user_id<>?)').run(body.token, user.id);
+    db.prepare(`INSERT INTO push_devices (token,user_id,platform,updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(token) DO UPDATE SET user_id=excluded.user_id,platform=excluded.platform,updated_at=excluded.updated_at`)
+      .run(body.token, user.id, body.platform, now());
+  })();
+  response.status(204).end();
+});
+api.delete('/me/push-devices', (request, response) => {
+  const body = parse(z.object({ token: pushTokenSchema }).strict(), request.body, response);
+  if (!body) return;
+  db.prepare('DELETE FROM push_devices WHERE token=? AND user_id=?').run(body.token, auth(request).id);
+  response.status(204).end();
+});
+api.get('/conversations/:conversationId/call-invitation', (request, response) => {
+  const user = auth(request);
+  const invitation = db.prepare(`SELECT i.call_id AS callId,i.sender_id AS senderId,i.mode,i.expires_at AS expiresAt
+    FROM call_invitations i JOIN conversations c ON c.id=i.conversation_id
+    WHERE i.conversation_id=? AND i.recipient_id=? AND i.expires_at>? AND c.ended_at IS NULL AND c.created_at>?
+    AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.user_id=i.sender_id AND b.blocked_id=i.recipient_id) OR (b.user_id=i.recipient_id AND b.blocked_id=i.sender_id))`)
+    .get(request.params.conversationId, user.id, Date.now(), new Date(Date.now() - CHAT_LIFETIME_MS).toISOString());
+  response.json({ invitation: invitation ?? null });
+});
 api.delete('/me', (request, response) => {
   if (!parse(z.object({ confirmation: z.literal('RESET_ANONYMOUS_PROFILE') }).strict(), request.body, response)) return;
   const userId = auth(request).id;
@@ -223,8 +256,8 @@ api.patch('/me/picture', (request, response) => {
   const body = parse(z.object({ picture: z.string().max(2_800_000) }), request.body, response);
   if (!body) return;
   const user = auth(request);
-  const avatar = /^bloom-avatar:\/\/(man|woman|other)\/([01])$/.exec(body.picture);
-  if (avatar && (avatar[1] !== user.gender.toLowerCase() || avatar[1] === 'other' && avatar[2] !== '0')) return response.status(400).json({ error: 'Invalid avatar selection' });
+  const avatar = /^bloom-avatar:\/\/(man|woman|other)\/(0|[1-9]\d*)$/.exec(body.picture);
+  if (avatar && (avatar[1] !== user.gender.toLowerCase() || Number(avatar[2]) >= AVATAR_COUNTS[user.gender])) return response.status(400).json({ error: 'Invalid avatar selection' });
   if (!avatar) {
     const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(body.picture);
     if (!match) return response.status(400).json({ error: 'Choose a JPEG, PNG or WebP image' });
@@ -290,6 +323,7 @@ api.get('/users/:userId/profile', (request, response) => {
   if (blockedMe) return response.status(403).json({ error: 'Profile unavailable' });
   const isFriend = Boolean(db.prepare('SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND approved_at IS NOT NULL').get(viewer.id, target.id));
   const friendPending = Boolean(db.prepare('SELECT 1 FROM friend_requests WHERE sender_id=? AND receiver_id=?').get(viewer.id, target.id));
+  const friendIncoming = Boolean(db.prepare('SELECT 1 FROM friend_requests WHERE sender_id=? AND receiver_id=?').get(target.id, viewer.id));
   const likedRow = db.prepare('SELECT kind FROM likes WHERE user_id=? AND liked_id=?').get(viewer.id, target.id) as { kind: string } | undefined;
   const coinStats = db.prepare(`SELECT COUNT(*) AS receivedCount, COALESCE(SUM(purchased_delta + earned_delta), 0) AS totalReceived FROM coin_transactions WHERE user_id=? AND type='transfer_received'`).get(target.id) as { receivedCount: number; totalReceived: number };
   response.json({
@@ -298,6 +332,7 @@ api.get('/users/:userId/profile', (request, response) => {
       online: isUserOnline(target.id),
       isFriend,
       friendPending,
+      friendIncoming,
       isBlocked: blockedByMe,
       likedKind: likedRow?.kind ?? null,
       coinsReceivedCount: coinStats.receivedCount ?? 0,
@@ -403,6 +438,7 @@ api.post('/dating/cards/:targetId/swipe', (request, response) => {
   if (body.action === 'super' && !isPremium(viewer)) return response.status(402).json({ error: 'Premium required for Super Like', code: 'PREMIUM_REQUIRED' });
   const today = new Date().toISOString().slice(0, 10);
   const timestamp = now();
+  const previousLike = db.prepare('SELECT kind FROM likes WHERE user_id=? AND liked_id=?').get(viewer.id, target.id) as { kind: string } | undefined;
   let mutual = false;
   db.transaction(() => {
     db.prepare(`INSERT INTO dating_swipes (user_id, target_id, action, swipe_date, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, target_id, swipe_date) DO UPDATE SET action=excluded.action, created_at=excluded.created_at`)
@@ -413,7 +449,7 @@ api.post('/dating/cards/:targetId/swipe', (request, response) => {
       mutual = Boolean(db.prepare('SELECT 1 FROM likes WHERE user_id=? AND liked_id=?').get(target.id, viewer.id));
     }
   })();
-  if (body.action === 'like' || body.action === 'super') {
+  if ((body.action === 'like' || body.action === 'super') && previousLike?.kind !== body.action) {
     createNotification(
       target.id,
       mutual ? 'dating_mutual' : 'dating_like',
@@ -423,6 +459,7 @@ api.post('/dating/cards/:targetId/swipe', (request, response) => {
       viewer.id
     );
     publishToUser(target.id, { type: mutual ? 'dating.mutual' : 'dating.liked', fromUser: publicUser(viewer, target), kind: body.action, at: timestamp });
+    if (mutual && !previousLike) createNotification(viewer.id, 'dating_mutual', 'You have a mutual match!', `You and ${target.name} liked each other.`, target.id, target.id);
   }
   response.status(201).json({ swiped: true, action: body.action, mutual });
 });
@@ -558,15 +595,22 @@ api.post('/friends/:friendId', (request, response) => {
   if (!friend || friend.id === user.id) return response.status(404).json({ error: 'Person not found' });
   if (isBlockedBetween(user.id, friend.id)) return response.status(403).json({ error: 'Friend request unavailable' });
   if (db.prepare('SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND approved_at IS NOT NULL').get(user.id, friend.id)) return response.json({ status: 'friends', friend: publicUser(friend, user) });
+  if (db.prepare('SELECT 1 FROM friend_requests WHERE sender_id=? AND receiver_id=?').get(friend.id, user.id)) {
+    return response.status(409).json({ error: 'This person already sent you a friend request. Accept their request instead.', code: 'FRIEND_REQUEST_RECEIVED' });
+  }
   const timestamp = now();
-  db.prepare('INSERT OR IGNORE INTO friend_requests (sender_id, receiver_id, created_at) VALUES (?, ?, ?)').run(user.id, friend.id, timestamp);
-  createNotification(friend.id, 'friend_request', 'New friend request', `${user.name} sent you a friend request.`, user.id, user.id);
-  publishToUser(friend.id, { type: 'friend.requested', fromUserId: user.id, at: timestamp });
+  const inserted = db.prepare('INSERT OR IGNORE INTO friend_requests (sender_id, receiver_id, created_at) VALUES (?, ?, ?)').run(user.id, friend.id, timestamp);
+  if (inserted.changes) {
+    createNotification(friend.id, 'friend_request', 'New friend request', `${user.name} sent you a friend request.`, user.id, user.id);
+    publishToUser(friend.id, { type: 'friend.requested', fromUserId: user.id, at: timestamp });
+  }
   response.status(201).json({ status: 'pending', friend: publicUser(friend, user) });
 });
 
 api.post('/friend-requests/:senderId/accept', (request, response) => {
   const user = auth(request); const sender = userById(request.params.senderId);
+  if (sender && isBlockedBetween(user.id, sender.id)) return response.status(403).json({ error: 'Friend request unavailable' });
+  if (sender && db.prepare('SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND approved_at IS NOT NULL').get(user.id, sender.id)) return response.json({ friend: publicUser(sender, user) });
   if (!sender || !db.prepare('SELECT 1 FROM friend_requests WHERE sender_id=? AND receiver_id=?').get(sender.id, user.id)) return response.status(404).json({ error: 'Friend request not found' });
   const timestamp = now();
   db.transaction(() => {
@@ -674,14 +718,26 @@ api.get('/mail', (request, response) => {
   response.json({ mailbox, folder, mails, unreadGeneral, unreadCreator, isCreator: isApprovedCreator(user) });
 });
 
+api.get('/mail/quote/:recipientId', (request, response) => {
+  const sender = auth(request);
+  const recipient = userById(request.params.recipientId);
+  if (!recipient || recipient.id === sender.id) return response.status(404).json({ error: 'Recipient not found' });
+  if (isBlockedBetween(sender.id, recipient.id)) return response.status(403).json({ error: 'Cannot mail this user' });
+  response.setHeader('Cache-Control', 'no-store');
+  response.json(mailQuote(sender.id, recipient.id));
+});
+
 api.post('/mail', (request, response) => {
   const body = parse(z.object({
     recipientId: z.string().min(1),
     mailboxType: z.enum(['general', 'creator']).default('general'),
     subject: z.string().trim().max(120).default(''),
-    body: z.string().trim().min(1).max(2000),
+    body: z.string().trim().min(1).max(20000),
+    clientRequestId: z.string().min(8).max(120).optional(),
+    expectedCost: z.number().int().min(0).max(10000).default(0),
   }), request.body, response);
   if (!body) return;
+  if (mailWords(body.subject, body.body) > MAIL_WORD_LIMIT) return response.status(400).json({ error: 'Mail must be 200 words or fewer, including the subject.', code: 'MAIL_WORD_LIMIT' });
   const sender = auth(request);
   const recipient = userById(body.recipientId);
   if (!recipient || recipient.id === sender.id) return response.status(404).json({ error: 'Recipient not found' });
@@ -692,16 +748,47 @@ api.post('/mail', (request, response) => {
   if (body.mailboxType === 'creator' && sender.app_mode !== 'creator') return response.status(403).json({ error: 'Switch to Creator Mode to send Creator Mail', code: 'CREATOR_MODE_REQUIRED' });
   const mailId = id('ml');
   const timestamp = now();
-  db.prepare('INSERT INTO mails (id, sender_id, recipient_id, mailbox_type, subject, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(mailId, sender.id, recipient.id, body.mailboxType, body.subject, body.body, timestamp);
-  createNotification(
-    recipient.id,
-    body.mailboxType === 'creator' ? 'creator_mail' : 'general_mail',
-    body.mailboxType === 'creator' ? `New Creator Mail from ${sender.name}` : `New Mail from ${sender.name}`,
-    body.subject ? `${body.subject}: ${body.body.slice(0, 80)}` : body.body.slice(0, 100),
-    sender.id,
-    mailId
-  );
+  const payloadHash = crypto.createHash('sha256').update(JSON.stringify([recipient.id, body.mailboxType, body.subject, body.body])).digest('hex');
+  let chargedCoins = 0;
+  let duplicate: { mail_id: string | null; coins_spent: number } | undefined;
+  try { db.transaction(() => {
+    if (body.clientRequestId) {
+      const previous = db.prepare('SELECT mail_id,coins_spent,payload_hash FROM mail_send_history WHERE sender_id=? AND client_request_id=?').get(sender.id, body.clientRequestId) as { mail_id: string | null; coins_spent: number; payload_hash: string } | undefined;
+      if (previous) {
+        if (previous.payload_hash !== payloadHash) throw Object.assign(new Error('This send request was already used for another mail.'), { status: 409, code: 'MAIL_REQUEST_CONFLICT' });
+        duplicate = previous; return;
+      }
+    }
+    const quote = mailQuote(sender.id, recipient.id);
+    if (body.expectedCost !== quote.cost) throw Object.assign(new Error(`This mail costs ${quote.cost} Coins. Review the price and send again.`), { status: 409, code: 'MAIL_PRICE_CHANGED' });
+    chargedCoins = quote.cost;
+    if (chargedCoins) {
+      const wallet = db.prepare('SELECT purchased_coins,earned_coins FROM coin_wallets WHERE user_id=?').get(sender.id) as { purchased_coins: number; earned_coins: number } | undefined;
+      if (!wallet || wallet.purchased_coins + wallet.earned_coins < chargedCoins) throw Object.assign(new Error('You need 10 Coins to send another mail to this user.'), { status: 402, code: 'INSUFFICIENT_COINS' });
+      const earned = Math.min(wallet.earned_coins, chargedCoins);
+      const purchased = chargedCoins - earned;
+      db.prepare('UPDATE coin_wallets SET purchased_coins=purchased_coins-?,earned_coins=earned_coins-? WHERE user_id=?').run(purchased, earned, sender.id);
+      db.prepare("INSERT INTO coin_transactions (id,user_id,type,purchased_delta,earned_delta,related_user_id,reference_id,note,created_at) VALUES (?,?,'mail_send',?,?,?,?,?,?)")
+        .run(id('ctx'), sender.id, -purchased, -earned, recipient.id, mailId, 'Mail sending fee', timestamp);
+    }
+    db.prepare('INSERT INTO mails (id, sender_id, recipient_id, mailbox_type, subject, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(mailId, sender.id, recipient.id, body.mailboxType, body.subject, body.body, timestamp);
+    db.prepare('INSERT INTO mail_send_history (id,sender_id,recipient_id,client_request_id,payload_hash,mail_id,coins_spent,created_at) VALUES (?,?,?,?,?,?,?,?)')
+      .run(id('msh'), sender.id, recipient.id, body.clientRequestId ?? id('send'), payloadHash, mailId, chargedCoins, timestamp);
+    createNotification(
+      recipient.id,
+      body.mailboxType === 'creator' ? 'creator_mail' : 'general_mail',
+      body.mailboxType === 'creator' ? `New Creator Mail from ${sender.name}` : `New Mail from ${sender.name}`,
+      body.subject ? `${body.subject}: ${body.body.slice(0, 80)}` : body.body.slice(0, 100),
+      sender.id,
+      mailId
+    );
+  }).immediate(); } catch (error) {
+    const failure = error as Error & { status?: number; code?: string };
+    if (!failure.status) throw error;
+    return response.status(failure.status).json({ error: failure.message, code: failure.code, ...mailQuote(sender.id, recipient.id) });
+  }
+  if (duplicate) return response.json({ mail: null, mailId: duplicate.mail_id, chargedCoins: duplicate.coins_spent, duplicate: true });
   const mail = {
     id: mailId,
     mailboxType: body.mailboxType,
@@ -713,7 +800,7 @@ api.post('/mail', (request, response) => {
     recipient: publicUser(recipient, sender),
   };
   publishToUser(recipient.id, { type: 'mail.received', mailboxType: body.mailboxType, mail, at: timestamp });
-  response.status(201).json({ mail });
+  response.status(201).json({ mail, mailId, chargedCoins, duplicate: false });
 });
 
 api.patch('/mail/:mailId/read', (request, response) => {
@@ -798,10 +885,16 @@ api.get('/likes', (request, response) => {
 api.post('/likes/:likedId', (request, response) => {
   const body = parse(z.object({ kind: z.enum(['like', 'super']) }), request.body, response); if (!body) return;
   const user = auth(request); const liked = userById(request.params.likedId);
-  if (!liked) return response.status(404).json({ error: 'Person not found' });
+  if (!liked || liked.id === user.id) return response.status(404).json({ error: 'Person not found' });
+  if (isBlockedBetween(user.id, liked.id)) return response.status(403).json({ error: 'Action unavailable' });
   if (body.kind === 'super' && !isPremium(user)) return response.status(402).json({ error: 'Premium required', code: 'PREMIUM_REQUIRED' });
+  const previous = db.prepare('SELECT kind FROM likes WHERE user_id=? AND liked_id=?').get(user.id, liked.id) as { kind: string } | undefined;
   db.prepare(`INSERT INTO likes (user_id, liked_id, kind, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, liked_id) DO UPDATE SET kind=excluded.kind, created_at=excluded.created_at`).run(user.id, liked.id, body.kind, now());
   const mutual = Boolean(db.prepare('SELECT 1 FROM likes WHERE user_id = ? AND liked_id = ?').get(liked.id, user.id));
+  if (!previous || previous.kind !== body.kind) {
+    createNotification(liked.id, mutual ? 'dating_mutual' : 'dating_like', mutual ? 'You have a mutual like!' : 'Someone liked you', `${user.name} ${body.kind === 'super' ? 'Super Liked' : 'liked'} you.`, user.id, user.id);
+    if (mutual && !previous) createNotification(user.id, 'dating_mutual', 'You have a mutual like!', `You and ${liked.name} liked each other.`, liked.id, liked.id);
+  }
   response.status(201).json({ liked: true, mutual });
 });
 
@@ -850,11 +943,13 @@ api.post('/points/transfer', (request, response) => {
   const sender = auth(request); const recipient = userById(body.recipientId);
   if (!recipient || recipient.id === sender.id) return response.status(404).json({ error: 'Recipient not found' });
   if (sender.points < body.amount) return response.status(409).json({ error: 'Insufficient points' });
+  if (isBlockedBetween(sender.id, recipient.id)) return response.status(403).json({ error: 'Transfer unavailable' });
   db.transaction(() => {
     db.prepare('UPDATE users SET points=points-?, updated_at=? WHERE id=?').run(body.amount, now(), sender.id);
     db.prepare('UPDATE users SET points=points+?, updated_at=? WHERE id=?').run(body.amount, now(), recipient.id);
   })();
   publishToUser(recipient.id, { type: 'points.received', fromUser: publicUser(sender, recipient), amount: body.amount, at: now() });
+  createNotification(recipient.id, 'points_received', 'Points received', `${sender.name} sent you ${body.amount} points.`, sender.id);
   response.json({ user: privateUser(refreshUser(sender.id)) });
 });
 

@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
-import { Platform } from 'react-native';
+import { Alert, Platform } from 'react-native';
+import { mailWords, MAIL_WORD_LIMIT } from './mailPolicy';
 import type {
   BlockedPartner,
   CallUnlocks,
@@ -21,6 +22,21 @@ import type {
 import type { MatchPreference } from '../components/MatchPreferenceModal';
 
 const TOKEN_KEY = 'bloom_api_token';
+const PUSH_TOKEN_KEY = 'bloom_push_token';
+export async function getSavedPushToken() { return Platform.OS === 'web' ? null : SecureStore.getItemAsync(PUSH_TOKEN_KEY); }
+export async function savePushToken(token: string | null) {
+  if (Platform.OS === 'web') return;
+  if (token) await SecureStore.setItemAsync(PUSH_TOKEN_KEY, token); else await SecureStore.deleteItemAsync(PUSH_TOKEN_KEY);
+}
+export async function registerPushDevice(token: string, platform: 'android' | 'ios', userId: string) {
+  return request<null>('/me/push-devices', { method: 'POST', body: JSON.stringify({ token, platform, userId }) });
+}
+export async function unregisterPushDevice(token: string) {
+  return request<null>('/me/push-devices', { method: 'DELETE', body: JSON.stringify({ token }) });
+}
+export async function getCallInvitation(conversationId: string) {
+  return request<{ invitation: { callId: string; senderId: string; mode: 'Voice' | 'Video'; expiresAt: number } | null }>(`/conversations/${encodeURIComponent(conversationId)}/call-invitation`);
+}
 const PRODUCTION_API_URL = 'https://bloom-chatapp.onrender.com';
 type IceServerConfig = { urls: string | string[]; username?: string; credential?: string };
 // This value is the server origin; API requests below add `/api/v1` themselves.
@@ -38,6 +54,14 @@ const realtimeSockets = new Set<WebSocket>();
 const pendingRealtimeEvents: unknown[] = [];
 const friendRequestCancelListeners = new Set<(receiverId: string) => void>();
 const friendshipChangeListeners = new Set<(partnerId: string) => void>();
+const relationshipListeners = new Set<(partnerId: string | null, source: 'local' | 'remote') => void>();
+export function onRelationshipChanged(listener: (partnerId: string | null, source: 'local' | 'remote') => void) {
+  relationshipListeners.add(listener);
+  return () => { relationshipListeners.delete(listener); };
+}
+function relationshipChanged(partnerId: string | null, source: 'local' | 'remote' = 'local') {
+  relationshipListeners.forEach(listener => listener(partnerId, source));
+}
 
 async function getToken() { return Platform.OS === 'web' ? AsyncStorage.getItem(TOKEN_KEY) : SecureStore.getItemAsync(TOKEN_KEY); }
 async function setToken(token: string) { if (Platform.OS === 'web') await AsyncStorage.setItem(TOKEN_KEY, token); else await SecureStore.setItemAsync(TOKEN_KEY, token, { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK }); }
@@ -132,6 +156,7 @@ const realtimeDisposers = new Set<() => void>();
 export async function clearApiSession() {
   for (const dispose of [...realtimeDisposers]) dispose();
   pendingRealtimeEvents.length = 0;
+  mailAttempts.clear(); sendingMails.clear();
   await removeToken();
 }
 export async function deleteAnonymousProfile() {
@@ -176,8 +201,16 @@ export async function swipeDatingCard(targetId: string, action: 'like' | 'pass' 
 
 export async function getFriends() { return (await request<{ friends: Partner[] }>('/friends')).friends; }
 export async function getFriendRequests() { return request<{ incoming: Partner[]; outgoing: string[]; outgoingProfiles: Partner[] }>('/friend-requests'); }
-export async function acceptFriendRequest(senderId: string) { return request<{ friend: Partner }>(`/friend-requests/${senderId}/accept`, { method: 'POST' }); }
-export async function declineFriendRequest(senderId: string) { return request<null>(`/friend-requests/${senderId}`, { method: 'DELETE' }); }
+export async function acceptFriendRequest(senderId: string) {
+  const result = await request<{ friend: Partner }>(`/friend-requests/${senderId}/accept`, { method: 'POST' });
+  relationshipChanged(senderId);
+  return result;
+}
+export async function declineFriendRequest(senderId: string) {
+  await request<null>(`/friend-requests/${senderId}`, { method: 'DELETE' });
+  relationshipChanged(senderId);
+  return null;
+}
 export function onFriendRequestCancelled(listener: (receiverId: string) => void) {
   friendRequestCancelListeners.add(listener);
   return () => { friendRequestCancelListeners.delete(listener); };
@@ -189,6 +222,7 @@ export function onFriendshipChanged(listener: (partnerId: string) => void) {
 export async function cancelFriendRequest(receiverId: string) {
   await request<null>(`/friends/${receiverId}`, { method: 'DELETE' });
   friendRequestCancelListeners.forEach((listener) => listener(receiverId));
+  relationshipChanged(receiverId);
 }
 export async function getConversations() { return (await request<{ conversations: ConversationSummary[] }>('/conversations')).conversations; }
 
@@ -218,8 +252,44 @@ export async function getMails(mailbox: MailboxType = 'general', folder: 'inbox'
   }>(`/mail?mailbox=${mailbox}&folder=${folder}`);
 }
 export async function sendMail(recipientId: string, body: string, subject = '', mailboxType: MailboxType = 'general') {
-  return (await request<{ mail: MailItem }>('/mail', { method: 'POST', body: JSON.stringify({ recipientId, subject, body, mailboxType }) })).mail;
+  if (mailWords(subject, body) > MAIL_WORD_LIMIT) throw new Error('Mail must be 200 words or fewer, including the subject.');
+  const payload = { recipientId, subject: subject.trim(), body: body.trim(), mailboxType };
+  const key = JSON.stringify(payload);
+  if (sendingMails.has(key)) return null;
+  sendingMails.add(key);
+  try {
+    const user = await getCurrentUser();
+    if (!user) throw new Error('Please reopen your session.');
+    const draftKey = `${user.id}:${key}`;
+    const quote = await getMailQuote(recipientId);
+    // A previous uncertain attempt keeps its original request ID so retry cannot charge twice.
+    let attempt = mailAttempts.get(draftKey);
+    if (!attempt) {
+      if (quote.balance < quote.cost) throw new Error('You need 10 Coins to send another mail to this user.');
+      if (quote.cost) {
+        const approved = await new Promise<boolean>(resolve => Alert.alert('Send mail for 10 Coins?', 'Your first mail to this user has already been used. Sending this mail will deduct 10 Coins from your wallet.', [
+          { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+          { text: 'Send · 10 Coins', onPress: () => resolve(true) },
+        ], { cancelable: true, onDismiss: () => resolve(false) }));
+        if (!approved) return null;
+      }
+      attempt = { clientRequestId: `mail_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 14)}`, expectedCost: quote.cost };
+      mailAttempts.set(draftKey, attempt);
+    }
+    try {
+      const result = await request<{ mail: MailItem | null; mailId: string; chargedCoins: number; duplicate: boolean }>('/mail', { method: 'POST', body: JSON.stringify({ ...payload, ...attempt }) });
+      mailAttempts.delete(draftKey);
+      return result;
+    } catch (error) {
+      if (error instanceof ApiError && error.status > 0 && error.status < 500) mailAttempts.delete(draftKey);
+      throw error;
+    }
+  } finally { sendingMails.delete(key); }
 }
+export type MailQuote = { cost: number; balance: number; wordLimit: number; firstMailFree: boolean };
+export async function getMailQuote(recipientId: string) { return request<MailQuote>(`/mail/quote/${encodeURIComponent(recipientId)}`); }
+const mailAttempts = new Map<string, { clientRequestId: string; expectedCost: number }>();
+const sendingMails = new Set<string>();
 export async function markMailRead(mailId: string) { return request<{ readAt: string }>(`/mail/${mailId}/read`, { method: 'PATCH' }); }
 export async function deleteMail(mailId: string) { return request<null>(`/mail/${mailId}`, { method: 'DELETE' }); }
 
@@ -333,10 +403,15 @@ export async function getImage(conversationId: string, messageId: string) {
   return (await request<{ image: string }>(`/conversations/${conversationId}/messages/${messageId}/image`)).image;
 }
 
-export async function addFriend(partnerId: string) { return request<{ friend: Partner; status: 'pending' | 'friends' }>(`/friends/${partnerId}`, { method: 'POST' }); }
+export async function addFriend(partnerId: string) {
+  const result = await request<{ friend: Partner; status: 'pending' | 'friends' }>(`/friends/${partnerId}`, { method: 'POST' });
+  relationshipChanged(partnerId);
+  return result;
+}
 export async function unfriendUser(partnerId: string) {
   const result = await request<null>(`/friends/${partnerId}`, { method: 'DELETE' });
   friendshipChangeListeners.forEach((listener) => listener(partnerId));
+  relationshipChanged(partnerId);
   return result;
 }
 export async function getLikes() {
@@ -381,7 +456,16 @@ export function connectRealtime(onEvent: (event: any) => void) {
       realtimeSockets.add(socket!);
       while (pendingRealtimeEvents.length && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(pendingRealtimeEvents.shift()));
     };
-    socket.onmessage = (event) => { if (disposed) return; try { onEvent(JSON.parse(event.data)); } catch { /* ignore malformed server event */ } };
+    socket.onmessage = (event) => {
+      if (disposed) return;
+      try {
+        const message = JSON.parse(event.data);
+        if (['friend.added', 'friend.requested', 'friend.request.declined', 'friend.data.changed', 'connected'].includes(message.type)) {
+          relationshipChanged(message.fromUserId ?? message.partnerId ?? message.friend?.id ?? null, 'remote');
+        }
+        onEvent(message);
+      } catch { /* ignore malformed server event */ }
+    };
     socket.onclose = (event) => { realtimeSockets.delete(socket!); if (!disposed && event.code !== 4001) reconnectTimer = setTimeout(() => { void connect(); }, 2000); };
   };
   void connect();

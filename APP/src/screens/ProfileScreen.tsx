@@ -11,13 +11,13 @@ import { palette, shadow } from '../constants/theme';
 import PersonAvatar from '../components/PersonAvatar';
 import KeyboardSafeView from '../components/KeyboardSafeView';
 import { COUNTRY_OPTIONS, detectCurrentLocation, flagForCountry } from '../lib/location';
+import { avatarsForGender } from '../lib/avatars';
 import { useKeyboard } from '../lib/useKeyboard';
 import * as api from '../lib/api';
 import type { SessionUser } from '../types/chat';
 
 interface Props {
   user: SessionUser;
-  editInitially?: boolean;
   unreadGeneralMail?: number;
   unreadCreatorMail?: number;
   onBack: () => void;
@@ -36,7 +36,6 @@ const INTEREST_PRESETS = ['Music', 'Travel', 'Movies', 'Coffee', 'Tech', 'Fitnes
 
 export default function ProfileScreen({
   user,
-  editInitially = false,
   unreadGeneralMail = 0,
   unreadCreatorMail = 0,
   onBack,
@@ -52,7 +51,7 @@ export default function ProfileScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboard();
-  const [editOpen, setEditOpen] = useState(editInitially);
+  const [editOpen, setEditOpen] = useState(false);
   const [age, setAge] = useState(user.ageConfirmed ? String(user.age) : '');
   const [confirmAge, setConfirmAge] = useState(Boolean(user.ageConfirmed));
   const [pictureOpen, setPictureOpen] = useState(false);
@@ -322,12 +321,12 @@ export default function ProfileScreen({
       </ScrollView>
 
       <Modal visible={pictureOpen} transparent animationType="slide" onRequestClose={() => { if (!uploading) setPictureOpen(false); }}>
-        <View style={[styles.modalShade, { justifyContent: 'center', padding: 20 }]}>
-          <View style={{ backgroundColor: palette.canvas, padding: 20, borderRadius: 24, maxWidth: 420, width: '100%', alignSelf: 'center', gap: 14 }}>
+        <View style={[styles.modalShade, { justifyContent: 'center', padding: 20, paddingTop: insets.top + 20, paddingBottom: insets.bottom + 20 }]}>
+          <ScrollView style={{ maxHeight: '100%', maxWidth: 420, width: '100%', alignSelf: 'center', backgroundColor: palette.canvas, borderRadius: 24 }} contentContainerStyle={{ padding: 20, gap: 14 }} showsVerticalScrollIndicator={false}>
             <Text style={styles.editTitle}>Profile picture</Text>
             <Text style={{ color: palette.inkSoft }}>Change Avatar</Text>
-            <View style={{ flexDirection: 'row', gap: 12 }}>
-              {Array.from({ length: user.gender === 'Other' ? 1 : 2 }, (_, index) => `bloom-avatar://${user.gender.toLowerCase()}/${index}`).map(avatar => <TouchableOpacity disabled={uploading} key={avatar} accessibilityLabel={`Select avatar ${avatar.endsWith('/1') ? 2 : 1}`} accessibilityState={{ selected: picture === avatar }} onPress={() => setPicture(avatar)} style={{ borderWidth: 2, borderColor: picture === avatar ? palette.coral : palette.line, borderRadius: 40 }}><PersonAvatar avatar={avatar} gender={user.gender} style={{ width: 72, height: 72, borderRadius: 36 }} /></TouchableOpacity>)}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10 }}>
+              {avatarsForGender(user.gender).map((avatar, index) => <TouchableOpacity disabled={uploading} key={avatar} accessibilityRole="button" accessibilityLabel={`Select avatar ${index + 1}`} accessibilityState={{ selected: picture === avatar || (!picture && user.avatar === avatar) }} onPress={() => setPicture(avatar)} style={{ width: '28%', maxWidth: 84, aspectRatio: 1, padding: 3, borderWidth: 2, borderColor: (picture === avatar || (!picture && user.avatar === avatar)) ? palette.coral : palette.line, borderRadius: 48 }}><PersonAvatar avatar={avatar} gender={user.gender} style={{ width: '100%', height: '100%', borderRadius: 44 }} /></TouchableOpacity>)}
             </View>
             <TouchableOpacity disabled={uploading} onPress={() => { void choosePhoto(); }}><Text style={{ color: palette.coral, fontWeight: '800' }}>Upload Your Own DP</Text></TouchableOpacity>
             {picture && <PersonAvatar avatar={picture} gender={user.gender} style={{ width: 100, height: 100, borderRadius: 50, alignSelf: 'center' }} />}
@@ -335,7 +334,7 @@ export default function ProfileScreen({
             {!!pictureError && <Text accessibilityRole="alert" style={{ color: palette.danger }}>{pictureError}</Text>}
             <TouchableOpacity disabled={!picture || uploading} onPress={() => { void savePicture(); }} style={[styles.saveBtn, (!picture || uploading) && { opacity: 0.5 }]}><Text style={styles.saveBtnText}>{uploading ? 'Saving...' : 'Save picture'}</Text></TouchableOpacity>
             <TouchableOpacity disabled={uploading} onPress={() => setPictureOpen(false)}><Text style={{ color: palette.inkSoft, textAlign: 'center' }}>Cancel</Text></TouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
       {/* Edit Profile & Origin Modal */}

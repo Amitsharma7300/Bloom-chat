@@ -16,6 +16,8 @@ interface Props {
   premium: boolean;
   approvedFriendIds: string[];
   outgoingRequests: string[];
+  incomingRequestIds: string[];
+  onAcceptRequest: (partner: Partner) => void | Promise<void>;
   onBack: () => void;
   onAddFriend: (partner: Partner) => void | Promise<void>;
   onOpenChat: (partner: Partner, initialCallMode?: CallMode) => void;
@@ -28,6 +30,8 @@ export default function DatingCardsScreen({
   premium,
   approvedFriendIds,
   outgoingRequests,
+  incomingRequestIds,
+  onAcceptRequest,
   onBack,
   onAddFriend,
   onOpenChat,
@@ -216,12 +220,15 @@ export default function DatingCardsScreen({
                 onPress={() => {
                   const target = mutualPartner;
                   setMutualPartner(null);
-                  void onAddFriend(target);
+                  if (approvedFriendIds.includes(target.id)) onOpenChat(target);
+                  else if (incomingRequestIds.includes(target.id)) void onAcceptRequest(target);
+                  else void onAddFriend(target);
                 }}
+                disabled={outgoingRequests.includes(mutualPartner.id) && !incomingRequestIds.includes(mutualPartner.id) && !approvedFriendIds.includes(mutualPartner.id)}
                 style={styles.mutualBtn}
               >
                 <Ionicons name="person-add" size={18} color={palette.coral} />
-                <Text style={styles.mutualBtnText}>Send Friend Request</Text>
+                <Text style={styles.mutualBtnText}>{approvedFriendIds.includes(mutualPartner.id) ? 'Chat' : incomingRequestIds.includes(mutualPartner.id) ? 'Accept Request' : outgoingRequests.includes(mutualPartner.id) ? 'Request Sent' : 'Send Friend Request'}</Text>
               </TouchableOpacity>
               <TouchableOpacity onPress={() => setMutualPartner(null)} style={styles.mutualLater}>
                 <Text style={styles.mutualLaterText}>Keep swiping</Text>

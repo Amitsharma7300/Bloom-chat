@@ -42,3 +42,32 @@ states = { location: granted, notifications: granted };
 session = new PermissionSession(adapter);
 assert.equal(await session.next(), null);
 console.log('Permissions: sequence, granted, denied, revoked, blocked, unsupported, returning from Settings, and duplicate requests passed.');
+
+// Dashboard entry requests native location once, before notification onboarding.
+requests = [];
+states = { location: denied, notifications: denied };
+session = new PermissionSession(async (kind, request) => {
+  if (request) { requests.push(kind); states[kind] = granted; }
+  return states[kind];
+});
+assert.equal((await session.next({ requestLocation: true })).kind, 'notifications');
+assert.deepEqual(requests, ['location']);
+assert.equal(session.hasRequested('location'), true);
+await session.next({ requestLocation: true });
+assert.deepEqual(requests, ['location'], 'Dashboard rerenders must not duplicate the native request');
+
+requests = [];
+states = { location: denied, notifications: denied };
+session = new PermissionSession(adapter);
+assert.equal((await session.next({ requestLocation: true })).kind, 'location');
+await session.next({ requestLocation: true });
+assert.deepEqual(requests, ['location'], 'Denied auto requests must not prompt again in the same launch');
+
+for (const state of [granted, blocked, unsupported]) {
+  requests = [];
+  states = { location: state, notifications: denied };
+  session = new PermissionSession(adapter);
+  await session.next({ requestLocation: true });
+  assert.deepEqual(requests, [], 'Granted, blocked, and unsupported location must not auto prompt');
+}
+console.log('Dashboard location: automatic request, grant, denial, blocked access, and duplicate prevention passed.');

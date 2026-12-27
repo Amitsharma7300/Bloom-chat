@@ -48,6 +48,19 @@ try {
   updated = await call('/me/picture', 'PATCH', { picture: 'bloom-avatar://woman/1' }, token);
   assert.equal(updated.status, 200);
   assert.equal(updated.data.user.pictureSelected, true);
+  for (const [account, gender] of [[session, 'woman'], [(await call('/sessions', 'POST', { termsAccepted: true, gender: 'Man' })).data, 'man']]) {
+    const count = gender === 'man' ? 13 : 10;
+    for (let index = 0; index < count; index++) {
+      const avatar = `bloom-avatar://${gender}/${index}`;
+      const selected = await call('/me/picture', 'PATCH', { picture: avatar }, account.token);
+      assert.equal(selected.status, 200, `Avatar ${index + 1} must be selectable for ${gender}`);
+      assert.equal(selected.data.user.avatar, avatar);
+      assert.equal((await call('/me', 'GET', null, account.token)).data.user.avatar, avatar, 'Selected avatar must persist');
+    }
+    for (const invalid of [`bloom-avatar://${gender}/${count}`, `bloom-avatar://${gender}/-1`, `bloom-avatar://${gender}/01`, `bloom-avatar://${gender}/x`]) {
+      assert.equal((await call('/me/picture', 'PATCH', { picture: invalid }, account.token)).status, 400);
+    }
+  }
   // A real 1x1 PNG fixture exercises image validation and persistent upload.
   const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a9sAAAAASUVORK5CYII=';
   updated = await call('/me/picture', 'PATCH', { picture }, token);
@@ -74,12 +87,37 @@ try {
   assert.equal(sent.incoming.length, 0);
   assert.equal(received.outgoingProfiles.length, 0);
   assert.equal(received.incoming[0].id, session.user.id);
+  const senderView = (await call(`/users/${other.user.id}/profile`, 'GET', null, token)).data.profile;
+  const receiverView = (await call(`/users/${session.user.id}/profile`, 'GET', null, other.token)).data.profile;
+  assert.equal(senderView.friendPending, true, 'Sender must see Request Sent');
+  assert.equal(senderView.friendIncoming, false);
+  assert.equal(receiverView.friendPending, false);
+  assert.equal(receiverView.friendIncoming, true, 'Receiver must be able to accept from the sender profile');
+  const crossed = await call(`/friends/${session.user.id}`, 'POST', {}, other.token);
+  assert.equal(crossed.status, 409, 'Reverse Add Friend must not create a second request');
+  assert.equal(crossed.data.code, 'FRIEND_REQUEST_RECEIVED');
+  assert.deepEqual((await call('/friend-requests', 'GET', null, other.token)).data.outgoing, []);
   assert.equal((await call(`/friend-requests/${session.user.id}`, 'DELETE', null, other.token)).status, 204);
   assert.equal((await call('/friend-requests', 'GET', null, token)).data.outgoingProfiles.length, 0);
   await call(`/friends/${other.user.id}`, 'POST', {}, token);
   await call(`/friends/${other.user.id}`, 'DELETE', null, token);
   assert.equal((await call('/friend-requests', 'GET', null, token)).data.outgoingProfiles.length, 0);
   assert.equal((await call('/friend-requests', 'GET', null, other.token)).data.incoming.length, 0);
+  const cancelledView = (await call(`/users/${session.user.id}/profile`, 'GET', null, other.token)).data.profile;
+  assert.equal(cancelledView.friendPending, false);
+  assert.equal(cancelledView.friendIncoming, false);
+  await call(`/friends/${other.user.id}`, 'POST', {}, token);
+  assert.equal((await call(`/friend-requests/${session.user.id}/accept`, 'POST', {}, other.token)).status, 200);
+  assert.equal((await call(`/friend-requests/${session.user.id}/accept`, 'POST', {}, other.token)).status, 200, 'Retrying acceptance must be idempotent');
+  for (const [viewer, target] of [[session, other], [other, session]]) {
+    const profile = (await call(`/users/${target.user.id}/profile`, 'GET', null, viewer.token)).data.profile;
+    assert.equal(profile.isFriend, true, 'Both profiles must show Chat after acceptance');
+    assert.equal(profile.friendPending, false);
+    assert.equal(profile.friendIncoming, false);
+    const requests = (await call('/friend-requests', 'GET', null, viewer.token)).data;
+    assert.equal(requests.incoming.length, 0); assert.equal(requests.outgoing.length, 0);
+  }
+  assert.equal((await call('/notifications', 'GET', null, token)).data.notifications.filter(item => item.kind === 'friend_accepted').length, 1, 'Acceptance retries must not duplicate notifications');
   console.log(JSON.stringify({ ok: true, defaults: true, modePersistence: true, approvalNotBypassed: true, ageValidation: true, avatarSelection: true, photoValidation: true, uploadPersistence: true, themePersistence: true, interestUpdates: true, userIsolation: true }));
 } finally {
   const stopped = new Promise(resolve => server.once('exit', resolve)); server.kill('SIGTERM'); await stopped;

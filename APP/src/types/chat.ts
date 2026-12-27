@@ -41,6 +41,7 @@ export interface BlockedPartner extends Partner {
 export interface UserProfileDetail extends Partner {
   isFriend: boolean;
   friendPending: boolean;
+  friendIncoming: boolean;
   isBlocked: boolean;
   likedKind: 'like' | 'super' | null;
   coinsReceivedCount: number;

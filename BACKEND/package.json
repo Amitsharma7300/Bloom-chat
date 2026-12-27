@@ -8,6 +8,8 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
+    "test:push": "npm run build && node scripts/push-e2e.mjs",
+    "test:mail": "npm run build && node scripts/mail-e2e.mjs",
     "test:e2e": "npm run build && node scripts/e2e.mjs && node scripts/ads-e2e.mjs && node scripts/creator-e2e.mjs && node scripts/features-e2e.mjs && node scripts/profile-e2e.mjs && node scripts/reset-e2e.mjs"
   },
   "engines": {

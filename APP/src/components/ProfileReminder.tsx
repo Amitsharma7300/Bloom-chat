@@ -4,7 +4,7 @@ import { View, Text, TextInput, TouchableOpacity, Ionicons } from './ThemedPrimi
 import ProfileCompletion from './ProfileCompletion';
 import KeyboardSafeView from './KeyboardSafeView';
 import { profileCompletion } from '../lib/profileCompletion';
-import { nextProfileReminder } from '../lib/profileReminderPolicy';
+import { nextProfileReminder, PROFILE_REMINDER_THRESHOLD } from '../lib/profileReminderPolicy';
 import * as api from '../lib/api';
 import type { SessionUser } from '../types/chat';
 import { palette } from '../constants/theme';
@@ -46,7 +46,7 @@ export default function ProfileReminder({ user, enabled, onComplete, onUserUpdat
     finally { setBusy(false); }
   };
   const ageDialog = kind === 'age' && !user.ageConfirmed;
-  return <Modal visible={Boolean(kind && enabled && percent < 100)} transparent animationType="fade" onRequestClose={() => { if (!busy) dismiss(); }}>
+  return <Modal visible={Boolean(kind && enabled && percent < PROFILE_REMINDER_THRESHOLD)} transparent animationType="fade" onRequestClose={() => { if (!busy) dismiss(); }}>
     <KeyboardSafeView style={{ flex: 1, backgroundColor: 'rgba(25,8,15,0.6)', justifyContent: 'center', padding: 24 }}>
       <View style={{ backgroundColor: palette.canvas, padding: 18, borderRadius: 24, width: '100%', maxWidth: 420, alignSelf: 'center', gap: 14 }}>
         {ageDialog ? <>

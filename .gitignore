@@ -18,6 +18,9 @@ BACKEND/data/
 .env*.local
 */.env
 */.env*.local
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
 
 # Logs
 *.log

@@ -533,6 +533,7 @@ coinBillingApi.post('/confirm', (request, response) => {
     wallet(order.user_id); db.prepare('UPDATE coin_wallets SET purchased_coins=purchased_coins+? WHERE user_id=?').run(order.package_coins, order.user_id);
     record(order.user_id, 'purchase', order.package_coins, 0, null, body.data.orderId, `Store purchase (${order.package_coins} Coins)`, order.amount_rupees * 100);
   })(); } catch { return response.status(409).json({ error: 'Duplicate transaction or invalid order' }); }
+  createNotification(order.user_id, 'purchase_confirmed', 'Coin purchase confirmed', `${order.package_coins} Coins have been added to your wallet.`, null, body.data.orderId);
   response.json({ received: true });
 });
 
@@ -564,6 +565,7 @@ adminCreatorApi.patch('/applications/:id', (request, response) => {
     db.prepare('UPDATE users SET is_creator=?, updated_at=? WHERE id=?').run(body.data.decision === 'approved' ? 1 : 0, now(), row.user_id);
     adminEvent('application', row.id, body.data.decision, body.data.note);
   })();
+  createNotification(row.user_id, 'creator_update', 'Creator application reviewed', `Your creator application has been ${body.data.decision}. Open Creator to see the details.`, null, row.id);
   response.json({ application: safeApplication(application(row.user_id)) });
 });
 adminCreatorApi.patch('/config', (request, response) => {
@@ -591,6 +593,7 @@ adminCreatorApi.patch('/withdrawals/:id', (request, response) => {
     if (body.data.decision === 'rejected') { db.prepare('UPDATE coin_wallets SET earned_coins=earned_coins+? WHERE user_id=?').run(current.coins, current.user_id); record(current.user_id, 'withdrawal_refund', 0, current.coins, null, request.params.id, 'Withdrawal refunded'); }
     adminEvent('withdrawal', request.params.id, body.data.decision, body.data.note);
   })();
+  createNotification(current.user_id, 'withdrawal_update', 'Withdrawal update', `Your withdrawal has been ${body.data.decision}. Open your wallet for details.`, null, request.params.id);
   response.json({ updated: true });
 });
 export function serveCreatorAdmin(_request: Request, response: Response) { response.setHeader('Cache-Control', 'no-store'); response.sendFile(path.resolve(process.cwd(), 'public/admin-creators.html')); }

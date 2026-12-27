@@ -79,6 +79,12 @@ try {
   ensure((await call(`/admin/api/creators/withdrawals/${withdrawalId}`, 'PATCH', { decision: 'approved' }, admin)).status === 200, 'Withdrawal approval failed');
   ensure((await call(`/admin/api/creators/withdrawals/${withdrawalId}`, 'PATCH', { decision: 'paid', payoutReference: 'bank-payout-0001' }, admin)).status === 200, 'Paid withdrawal update failed');
   ensure((await overview(cAuth)).withdrawals[0].status === 'paid', 'Paid status was not persisted');
+  const creatorNotifications = (await call('/api/v1/notifications', 'GET', null, cAuth)).payload.notifications;
+  ensure(creatorNotifications.some(item => item.kind === 'creator_update'), 'Creator approval notification missing');
+  ensure(creatorNotifications.some(item => item.kind === 'coins_received'), 'Coin transfer notification missing');
+  ensure(creatorNotifications.filter(item => item.kind === 'withdrawal_update').length === 3, 'Withdrawal status notifications missing');
+  const buyerNotifications = (await call('/api/v1/notifications', 'GET', null, bAuth)).payload.notifications;
+  ensure(buyerNotifications.filter(item => item.kind === 'purchase_confirmed').length === 1, 'Verified purchase must notify exactly once');
   console.log(JSON.stringify({ ok: true, creatorApproval: true, encryptedPhotos: true, verifiedPurchase: true, transferOneToOne: true, withdrawalSplit: '80/20', refund: true }));
 } finally {
   server.kill('SIGTERM'); await new Promise((resolve) => server.once('exit', resolve));

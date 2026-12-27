@@ -10,8 +10,13 @@ if (process.env.REQUIRE_PROD_ADMOB === '1' && (!process.env.ADMOB_ANDROID_APP_ID
 
 module.exports = {
   ...base,
+  android: {
+    ...base.android,
+    ...(process.env.GOOGLE_SERVICES_JSON ? { googleServicesFile: process.env.GOOGLE_SERVICES_JSON } : {}),
+  },
   extra: {
     ...(base.extra || {}),
+    ...(process.env.EXPO_PUBLIC_EAS_PROJECT_ID ? { eas: { ...(base.extra?.eas || {}), projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID } } : {}),
     apiUrl: process.env.EXPO_PUBLIC_API_URL || productionApiUrl,
   },
   plugins: base.plugins.map((plugin) =>

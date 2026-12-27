@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { db, id, now } from './database.js';
+import { enqueuePush } from './push.js';
 
 export type Gender = 'Man' | 'Woman' | 'Other';
 
@@ -218,10 +219,13 @@ export function privateUser(user: UserRow) {
   };
 }
 
-export function createNotification(userId: string, kind: string, title: string, body: string, actorId?: string | null, referenceId?: string | null) {
+export function createNotification(userId: string, kind: string, title: string, body: string, actorId?: string | null, referenceId?: string | null, data: Record<string, unknown> = {}, ttlSeconds = 86400) {
   const notifId = id('ntf');
   const createdAt = now();
-  db.prepare('INSERT INTO notifications (id, user_id, kind, title, body, actor_id, reference_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(notifId, userId, kind, title, body, actorId ?? null, referenceId ?? null, createdAt);
+  db.transaction(() => {
+    db.prepare('INSERT INTO notifications (id, user_id, kind, title, body, actor_id, reference_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(notifId, userId, kind, title, body, actorId ?? null, referenceId ?? null, createdAt);
+    enqueuePush(notifId, userId, { ...data, kind, actorId: actorId ?? null, referenceId: referenceId ?? null }, ttlSeconds);
+  })();
   return { id: notifId, userId, kind, title, body, actorId: actorId ?? null, referenceId: referenceId ?? null, readAt: null, createdAt };
 }

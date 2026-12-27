@@ -8,11 +8,12 @@ export class PermissionSession {
   private readonly requested = new Set<PermissionKind>();
   private readonly pending = new Map<PermissionKind, Promise<PermissionState>>();
   constructor(private readonly adapter: PermissionAdapter) {}
-  async next(): Promise<{ kind: PermissionKind; state: PermissionState } | null> {
+  hasRequested(kind: PermissionKind): boolean { return this.requested.has(kind); }
+  async next({ requestLocation = false } = {}): Promise<{ kind: PermissionKind; state: PermissionState } | null> {
     for (const kind of ['location', 'notifications'] as const) {
       if (this.handled.has(kind)) continue;
       let state: PermissionState;
-      try { state = await this.adapter(kind); }
+      try { state = kind === 'location' && requestLocation ? await this.request(kind) : await this.adapter(kind); }
       catch { state = { granted: false, blocked: false, supported: false }; }
       if (state.granted) { this.handled.add(kind); continue; }
       return { kind, state };

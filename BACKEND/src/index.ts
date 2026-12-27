@@ -7,6 +7,7 @@ import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import { api } from './api.js';
 import { db } from './database.js';
+import { startPushWorker } from './push.js';
 import { attachRealtime, expireChats } from './realtime.js';
 import { adminAdvertisingApi, serveAdvertisingAdmin } from './advertising.js';
 import { adminCreatorApi, purgeCreatorPhotos, serveCreatorAdmin } from './creator.js';
@@ -45,6 +46,7 @@ app.use((error: unknown, _request: Request, response: Response, _next: NextFunct
 });
 
 const server = http.createServer(app);
+const stopPushWorker = startPushWorker();
 attachRealtime(server);
 expireChats();
 purgeCreatorPhotos();
@@ -60,6 +62,7 @@ server.listen(port, '0.0.0.0', () => {
 function shutdown(signal: string) {
   console.log(`${signal} received, closing BloomChat API`);
   clearInterval(expiryTimer);
+  stopPushWorker();
   clearInterval(creatorRetentionTimer);
   server.close(() => { db.close(); process.exit(0); });
   setTimeout(() => process.exit(1), 10_000).unref();

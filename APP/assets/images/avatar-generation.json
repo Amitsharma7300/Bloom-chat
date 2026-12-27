@@ -1,0 +1,89 @@
+{
+  "tool": "Built-in image_gen",
+  "purpose": "Extend Bloom to thirteen male and ten female avatar choices, including three portraits based on user-provided reference photos; existing four portraits preserved.",
+  "basePrompt": "Create exactly ONE polished, appealing illustrated profile avatar for the Bloom social app. Single original adult character aged 25–35, head-and-shoulders portrait, centered facing the viewer, full top of the hairstyle visible with a little breathing room, shoulders and upper chest at the bottom. Square composition designed to remain clear in a small circular crop. Warm, friendly premium 2D cartoon illustration with clean dark contour lines, softly shaded skin, lively expressive natural-looking eyes, refined facial details, neatly drawn hair, slightly stylized proportions matching a contemporary illustrated avatar collection. Modern everyday clothing. Simple softly curved abstract pastel background, subtle color contrast. Respectful natural individual features, no caricature, no stereotypes, no text, no labels, no logos, no celebrities, no watermarks, no multiple people, no panels or contact sheet. Opaque background. Character: ",
+  "referencePrompt": "Create ONE illustrated Bloom app profile avatar. The FIRST reference image is the identity reference / edit target: preserve that person's recognizable face shape, hairstyle, eyebrows, natural skin tone, facial hair and individual features. The SECOND reference image is a STYLE REFERENCE ONLY: use its polished warm 2D illustration, clean contours, soft shading, refined hair detail, friendly everyday mood and abstract pastel backdrop; do not copy the style reference person's identity. Turn the photo into a centered head-and-shoulders illustration facing the viewer, with full hairstyle visible, a little margin above the head and shoulders at the bottom, square composition suitable for a circular avatar. Gentle natural expression, retain the person's individuality. Remove the photo background, selfie perspective distortion, hard sunlight/shadows and all text or logos. Opaque pastel abstract background matching the avatar collection. Exactly one portrait, no panels, no labels, no watermark. Clothing: ",
+  "referencePortraits": [
+    {
+      "asset": "avatar-man-11.png",
+      "source": "User-provided reference photo 1",
+      "clothing": "a maroon casual jacket over a dark crewneck, inspired by the source photo."
+    },
+    {
+      "asset": "avatar-man-12.png",
+      "source": "User-provided reference photo 2",
+      "clothing": "a plain ivory crewneck, inspired by the source photo; preserve the voluminous textured hairstyle and neatly shaped beard."
+    },
+    {
+      "asset": "avatar-man-13.png",
+      "source": "User-provided reference photo 3",
+      "clothing": "a plain black crewneck without logos or stripes; preserve the neatly swept hairstyle and source facial hair."
+    }
+  ],
+  "portraits": [
+    {
+      "asset": "avatar-man-3.png",
+      "description": "A Black adult man with very dark rich brown skin, close cropped textured afro hair with a clean fade, dark brown eyes, a broad friendly smile, and a warm ochre crewneck."
+    },
+    {
+      "asset": "avatar-man-4.png",
+      "description": "A West Asian adult man with warm olive skin, short wavy dark hair, a neatly trimmed short beard, expressive hazel eyes, and a plum casual shirt."
+    },
+    {
+      "asset": "avatar-man-5.png",
+      "description": "A white adult man with fair skin, natural freckles, short softly curly copper-red hair, green eyes, and a forest-green crewneck."
+    },
+    {
+      "asset": "avatar-man-6.png",
+      "description": "A Latino adult man with medium warm tan skin, dark brown soft curls, a subtle mustache, warm brown eyes, and a cream casual collared shirt."
+    },
+    {
+      "asset": "avatar-man-7.png",
+      "description": "A Southeast Asian adult man with warm golden tan skin, straight black side-swept hair, a rounded face, warm dark eyes, subtle rectangular glasses, and a slate-blue sweatshirt."
+    },
+    {
+      "asset": "avatar-man-8.png",
+      "description": "An Indigenous American adult man with medium copper-brown skin, long straight dark hair loosely tied back, strong cheekbones, dark brown eyes, no costume or symbolic accessories, and a burgundy crewneck."
+    },
+    {
+      "asset": "avatar-man-9.png",
+      "description": "A Pacific Islander adult man with deep bronze skin, thick wavy dark hair, a broad round face, gentle brown eyes, a wide friendly smile, and a teal casual shirt."
+    },
+    {
+      "asset": "avatar-man-10.png",
+      "description": "An adult man of mixed Black and Asian heritage, medium brown skin, short dark textured curls, almond-shaped dark eyes, soft natural facial features, light round glasses, and a lilac crewneck."
+    },
+    {
+      "asset": "avatar-woman-3.png",
+      "description": "An East Asian adult woman with light warm beige skin, straight black chin-length bob hair with side bangs, dark brown eyes, a gentle friendly smile, and a teal casual blouse."
+    },
+    {
+      "asset": "avatar-woman-4.png",
+      "description": "A South Asian adult woman with rich deep brown skin, long dark hair in a loose side braid, expressive dark brown eyes, small simple gold studs, and a marigold casual blouse."
+    },
+    {
+      "asset": "avatar-woman-5.png",
+      "description": "A white adult woman with fair skin and natural freckles, shoulder-length copper-red wavy hair, green eyes, a bright friendly smile, and a forest-green sweater."
+    },
+    {
+      "asset": "avatar-woman-6.png",
+      "description": "A West Asian adult woman with warm olive skin, shoulder-length dark wavy hair, hazel eyes, a friendly open expression, small silver studs, and a plum casual shirt."
+    },
+    {
+      "asset": "avatar-woman-7.png",
+      "description": "A Southeast Asian adult woman with warm golden tan skin, long straight dark hair tucked behind one ear, soft rounded facial features, subtle round glasses, and a pale blue casual blouse."
+    },
+    {
+      "asset": "avatar-woman-8.png",
+      "description": "An Indigenous American adult woman with medium copper-brown skin, long straight dark hair, strong cheekbones, warm brown eyes, no costume or symbolic accessories, and a coral casual top."
+    },
+    {
+      "asset": "avatar-woman-9.png",
+      "description": "A Pacific Islander adult woman with rich bronze skin, thick dark curls gathered in a loose high bun, a broad friendly face, warm brown eyes, and an ivory casual blouse."
+    },
+    {
+      "asset": "avatar-woman-10.png",
+      "description": "A Black adult woman with very dark rich brown skin, long dark locs over one shoulder, expressive dark eyes, a confident warm smile, small simple gold earrings, and a lilac casual sweater."
+    }
+  ]
+}

@@ -196,6 +196,34 @@ db.exec(`
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS notifications_user_idx ON notifications(user_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS push_devices (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    platform TEXT NOT NULL CHECK(platform IN ('android', 'ios')),
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS push_devices_user_idx ON push_devices(user_id);
+  CREATE TABLE IF NOT EXISTS push_deliveries (
+    id TEXT PRIMARY KEY,
+    notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+    token TEXT NOT NULL REFERENCES push_devices(token) ON DELETE CASCADE,
+    data TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    next_attempt_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    receipt_id TEXT,
+    UNIQUE(notification_id, token)
+  );
+  CREATE INDEX IF NOT EXISTS push_deliveries_due_idx ON push_deliveries(next_attempt_at);
+  CREATE TABLE IF NOT EXISTS call_invitations (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    call_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
 `);
 
 const messageColumns = db.pragma('table_info(messages)') as { name: string }[];
@@ -533,6 +561,35 @@ export function tokenHash(token: string) {
 export function now() {
   return new Date().toISOString();
 }
+
+// Keep mail usage independent of inbox deletion, and preserve existing mail usage on upgrade.
+db.transaction(() => {
+  const migration = 'mail_pricing_v1';
+  if (db.prepare('SELECT 1 FROM schema_migrations WHERE name=?').get(migration)) return;
+  const tableSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='coin_transactions'").get() as { sql: string }).sql;
+  if (!tableSql.includes("'mail_send'")) {
+    db.exec(tableSql.replace(/CREATE TABLE\s+"?coin_transactions"?/i, 'CREATE TABLE coin_transactions_mail').replace("'call_unlock'", "'call_unlock','mail_send'"));
+    db.exec(`INSERT INTO coin_transactions_mail SELECT * FROM coin_transactions;
+      DROP TABLE coin_transactions;
+      ALTER TABLE coin_transactions_mail RENAME TO coin_transactions;
+      CREATE INDEX coin_transactions_user_idx ON coin_transactions(user_id,created_at DESC);`);
+  }
+  db.exec(`CREATE TABLE mail_send_history (
+    id TEXT PRIMARY KEY,
+    sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_request_id TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    mail_id TEXT,
+    coins_spent INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(sender_id,client_request_id)
+  );
+  CREATE INDEX mail_send_pair_idx ON mail_send_history(sender_id,recipient_id);
+  INSERT INTO mail_send_history (id,sender_id,recipient_id,client_request_id,payload_hash,mail_id,created_at)
+    SELECT id,sender_id,recipient_id,'legacy_'||id,'',id,created_at FROM mails;`);
+  db.prepare('INSERT INTO schema_migrations(name) VALUES (?)').run(migration);
+})();
 
 // Explicit profile choices must never be inferred from registration defaults.
 db.transaction(() => {

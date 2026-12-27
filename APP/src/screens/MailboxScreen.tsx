@@ -5,6 +5,8 @@ import { Ionicons, LinearGradient, ScrollView, Text, TextInput, TouchableOpacity
 import PersonAvatar from '../components/PersonAvatar';
 import UserProfileModal from '../components/UserProfileModal';
 import KeyboardSafeView from '../components/KeyboardSafeView';
+import MailTerms from '../components/MailTerms';
+import { mailWords, MAIL_WORD_LIMIT } from '../lib/mailPolicy';
 import { palette, shadow } from '../constants/theme';
 import { useKeyboard } from '../lib/useKeyboard';
 import * as api from '../lib/api';
@@ -53,6 +55,7 @@ export default function MailboxScreen({
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
   const [profilePartner, setProfilePartner] = useState<Partner | null>(null);
+  const replySubject = activeMail?.subject ? `Re: ${activeMail.subject.replace(/^Re:\s*/i, '')}`.slice(0, 120) : 'Reply';
 
   useEffect(() => { setMailbox(creatorMode ? initialMailbox : 'general'); if (!creatorMode) { setActiveMail(null); setReplyText(''); } }, [initialMailbox, creatorMode]);
 
@@ -91,12 +94,14 @@ export default function MailboxScreen({
     const replyMailboxType: MailboxType = activeMail.mailboxType === 'creator' && target.isCreator ? 'creator' : 'general';
     setSendingReply(true);
     try {
-      await api.sendMail(
+      const sent = await api.sendMail(
         target.id,
         replyText.trim(),
-        activeMail.subject ? `Re: ${activeMail.subject.replace(/^Re:\s*/i, '')}` : 'Reply',
+        replySubject,
         replyMailboxType
       );
+      if (!sent) return;
+      onCoinsSent?.();
       Alert.alert('Reply sent', `Your reply was sent to ${target.name}.`);
       setReplyText('');
       setActiveMail(null);
@@ -291,6 +296,7 @@ export default function MailboxScreen({
                   <Text style={styles.readerBody}>{activeMail.body}</Text>
                 </ScrollView>
 
+                <MailTerms recipientId={peer.id} subject={replySubject} body={replyText} />
                 <View style={styles.replyBox}>
                   <TextInput
                     value={replyText}
@@ -298,10 +304,11 @@ export default function MailboxScreen({
                     placeholder={`Reply to ${peer.name}...`}
                     placeholderTextColor={palette.inkMuted}
                     multiline
+                    maxLength={20000}
                     style={styles.replyInput}
                   />
                   <TouchableOpacity
-                    disabled={!replyText.trim() || sendingReply}
+                    disabled={!replyText.trim() || sendingReply || mailWords(replySubject, replyText) > MAIL_WORD_LIMIT}
                     onPress={() => { void handleReply(); }}
                     style={[styles.replySend, (!replyText.trim() || sendingReply) && { opacity: 0.45 }]}
                   >

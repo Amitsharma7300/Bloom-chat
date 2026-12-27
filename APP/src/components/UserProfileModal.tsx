@@ -1,11 +1,13 @@
 import { useCreatorMode } from './ThemedPrimitives';
 import React, { useEffect, useState } from 'react';
-import { Alert, Linking, Modal, StyleSheet } from 'react-native';
+import { Alert, AppState, Linking, Modal, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, LinearGradient, ScrollView, Text, TextInput, TouchableOpacity, View } from './ThemedPrimitives';
 import PersonAvatar from './PersonAvatar';
 import ReportModal from './ReportModal';
 import KeyboardSafeView from './KeyboardSafeView';
+import MailTerms from './MailTerms';
+import { mailWords, MAIL_WORD_LIMIT } from '../lib/mailPolicy';
 import { palette } from '../constants/theme';
 import { flagForCountry } from '../lib/location';
 import { useScreenProtection } from '../lib/screenProtection';
@@ -67,7 +69,9 @@ export default function UserProfileModal({
   const [coinNote, setCoinNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
-  const [localRequested, setLocalRequested] = useState(false);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [reload, setReload] = useState(0);
   const [likedByMe, setLikedByMe] = useState(false);
 
   useEffect(() => {
@@ -79,26 +83,39 @@ export default function UserProfileModal({
       setCoinAmount('10');
       setCoinNote('');
       setReportOpen(false);
-      setLocalRequested(false);
+      setDetail(null);
       setLikedByMe(false);
       return;
     }
     let active = true;
-    void api.getUserProfile(partner.id)
-      .then((profile) => {
-        if (!active) return;
-        setDetail(profile);
-        setLikedByMe(Boolean(profile.likedKind));
-      })
-      .catch(() => { if (active) setDetail(null); });
-    return () => { active = false; };
-  }, [visible, partner?.id, isFriend, friendPending, creatorMode]);
+    let latestRequest = 0;
+    const loadProfile = async () => {
+      const requestId = ++latestRequest;
+      setProfileLoading(true); setProfileError('');
+      try {
+        const profile = await api.getUserProfile(partner.id);
+        if (!active || requestId !== latestRequest) return;
+        setDetail(profile); setLikedByMe(Boolean(profile.likedKind));
+      } catch {
+        if (active && requestId === latestRequest) { setDetail(null); setProfileError('Could not check this profile. Tap Retry.'); }
+      } finally {
+        if (active && requestId === latestRequest) setProfileLoading(false);
+      }
+    };
+    void loadProfile();
+    const unsubscribe = api.onRelationshipChanged(id => { if (!id || id === partner.id) void loadProfile(); });
+    const appState = AppState.addEventListener('change', state => { if (state === 'active') void loadProfile(); });
+    return () => { active = false; unsubscribe(); appState.remove(); };
+  }, [visible, partner?.id, isFriend, friendPending, creatorMode, reload]);
 
   if (!partner) return null;
 
-  const person = detail ?? partner;
-  const effectiveIsFriend = detail?.isFriend ?? isFriend;
-  const effectivePending = localRequested || (detail?.friendPending ?? friendPending);
+  const currentDetail = detail?.id === partner.id ? detail : null;
+  const person = currentDetail ?? partner;
+  const profileReady = Boolean(currentDetail) && !profileLoading;
+  const effectiveIsFriend = currentDetail?.isFriend ?? isFriend;
+  const effectiveIncoming = !effectiveIsFriend && Boolean(currentDetail?.friendIncoming);
+  const effectivePending = !effectiveIsFriend && !effectiveIncoming && (currentDetail?.friendPending ?? friendPending);
   const isCreator = creatorMode && Boolean(person.isCreator);
   const originCountry = person.originCountry || person.country || 'Private';
   const originFlag = person.originFlag || person.flag || flagForCountry(originCountry, person.originCountryCode || person.countryCode);
@@ -113,21 +130,33 @@ export default function UserProfileModal({
   };
 
   const handleAddFriend = async () => {
-    if (effectiveIsFriend || effectivePending) return;
+    if (effectiveIsFriend || effectivePending || effectiveIncoming || !profileReady || busy) return;
     setBusy(true);
     try {
-      await onAddFriend?.(person);
+      if (onAddFriend) await onAddFriend(person); else await api.addFriend(person.id);
       const updatedProfile = await api.getUserProfile(person.id);
       setDetail(updatedProfile);
       if (!updatedProfile.isFriend && !updatedProfile.friendPending) {
         throw new Error('Could not send the friend request. This profile may no longer be available.');
       }
-      setLocalRequested(false);
     } catch (error) {
+      if (error instanceof api.ApiError && error.code === 'FRIEND_REQUEST_RECEIVED') { setReload(value => value + 1); return; }
       Alert.alert('Friend request not sent', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleAcceptFriendRequest = async () => {
+    if (!effectiveIncoming || !profileReady || busy) return;
+    setBusy(true);
+    try {
+      await api.acceptFriendRequest(person.id);
+      setDetail(previous => previous?.id === person.id ? { ...previous, isFriend: true, friendIncoming: false, friendPending: false } : previous);
+    } catch (error) {
+      setReload(value => value + 1);
+      Alert.alert('Could not accept request', error instanceof Error ? error.message : 'Please try again.');
+    } finally { setBusy(false); }
   };
 
   const handleCancelFriendRequest = async () => {
@@ -135,7 +164,6 @@ export default function UserProfileModal({
     setBusy(true);
     try {
       await api.cancelFriendRequest(person.id);
-      setLocalRequested(false);
       setDetail((previous) => previous ? { ...previous, friendPending: false } : previous);
     } catch (error) {
       Alert.alert('Could not unsend request', error instanceof Error ? error.message : 'Please try again.');
@@ -189,7 +217,9 @@ export default function UserProfileModal({
     if (!trimmed || busy) return;
     setBusy(true);
     try {
-      await api.sendMail(person.id, trimmed, mailSubject.trim(), mailType);
+      const sent = await api.sendMail(person.id, trimmed, mailSubject.trim(), mailType);
+      if (!sent) return;
+      onCoinsSent?.(sent.chargedCoins);
       Alert.alert(
         mailType === 'creator' ? 'Sent to Creator Mailbox' : 'Mail delivered',
         `Your message was delivered to ${person.name}’s ${mailType === 'creator' ? 'Creator Mailbox' : 'Mailbox'}.`
@@ -366,6 +396,7 @@ export default function UserProfileModal({
                   <TouchableOpacity
                     accessibilityRole="button"
                     accessibilityLabel={`Start text chat with ${person.name}`}
+                    disabled={!profileReady || busy}
                     onPress={() => {
                       if (conversationId) {
                         onClose();
@@ -380,12 +411,13 @@ export default function UserProfileModal({
                         `Chat with ${person.name}`,
                         effectivePending
                           ? 'Your friend request is pending. Once accepted, you can start a private text chat anytime.'
+                          : effectiveIncoming ? 'This person sent you a friend request. Accept it to unlock private text chat.'
                           : 'Send a friend request first to unlock private text chat with this member.',
                         effectivePending
                           ? [{ text: 'OK' }]
                           : [
                               { text: 'Cancel', style: 'cancel' },
-                              { text: 'Add Friend', onPress: () => { void handleAddFriend(); } },
+                              { text: effectiveIncoming ? 'Accept Request' : 'Add Friend', onPress: () => { void (effectiveIncoming ? handleAcceptFriendRequest() : handleAddFriend()); } },
                             ]
                       );
                     }}
@@ -393,12 +425,13 @@ export default function UserProfileModal({
                   >
                     <Ionicons name="chatbubble-ellipses" size={18} color={palette.coral} />
                     <Text style={styles.interactTitle}>Text Chat</Text>
-                    <Text style={styles.interactSub}>Instant</Text>
+                    <Text style={styles.interactSub}>Open</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     accessibilityRole="button"
                     accessibilityLabel={`Start audio call with ${person.name}`}
+                    disabled={!profileReady || busy}
                     onPress={() => {
                       const canCallNow = premium || audioUnlocked;
                       if (conversationId && onStartCall) {
@@ -425,12 +458,13 @@ export default function UserProfileModal({
                         `Audio Call ${person.name}`,
                         effectivePending
                           ? 'Friend request pending. As a Premium member, your Audio Call will be ready immediately once they accept.'
+                          : effectiveIncoming ? 'Accept this friend request before starting a private audio call.'
                           : 'Add as a friend to place an instant Premium Audio Call.',
                         effectivePending
                           ? [{ text: 'OK' }]
                           : [
                               { text: 'Cancel', style: 'cancel' },
-                              { text: 'Add Friend', onPress: () => { void handleAddFriend(); } },
+                              { text: effectiveIncoming ? 'Accept Request' : 'Add Friend', onPress: () => { void (effectiveIncoming ? handleAcceptFriendRequest() : handleAddFriend()); } },
                             ]
                       );
                     }}
@@ -441,14 +475,12 @@ export default function UserProfileModal({
                       {!premium && !audioUnlocked && <Ionicons name="lock-closed" size={11} color={palette.gold} />}
                     </View>
                     <Text style={styles.interactTitle}>Audio Call</Text>
-                    <Text style={[styles.interactSub, (premium || audioUnlocked) && { color: '#285F4E' }]}>
-                      {premium ? 'Instant · PRO' : audioUnlocked ? 'Unlocked' : '1m / PRO'}
-                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     accessibilityRole="button"
                     accessibilityLabel={`Start video call with ${person.name}`}
+                    disabled={!profileReady || busy}
                     onPress={() => {
                       const canCallNow = premium || videoUnlocked;
                       if (conversationId && onStartCall) {
@@ -475,12 +507,13 @@ export default function UserProfileModal({
                         `Video Call ${person.name}`,
                         effectivePending
                           ? 'Friend request pending. As a Premium member, your Video Call will be ready immediately once they accept.'
+                          : effectiveIncoming ? 'Accept this friend request before starting a private video call.'
                           : 'Add as a friend to place an instant Premium Video Call.',
                         effectivePending
                           ? [{ text: 'OK' }]
                           : [
                               { text: 'Cancel', style: 'cancel' },
-                              { text: 'Add Friend', onPress: () => { void handleAddFriend(); } },
+                              { text: effectiveIncoming ? 'Accept Request' : 'Add Friend', onPress: () => { void (effectiveIncoming ? handleAcceptFriendRequest() : handleAddFriend()); } },
                             ]
                       );
                     }}
@@ -491,9 +524,6 @@ export default function UserProfileModal({
                       {!premium && !videoUnlocked && <Ionicons name="lock-closed" size={11} color={palette.gold} />}
                     </View>
                     <Text style={styles.interactTitle}>Video Call</Text>
-                    <Text style={[styles.interactSub, (premium || videoUnlocked) && { color: '#285F4E' }]}>
-                      {premium ? 'Instant · PRO' : videoUnlocked ? 'Unlocked' : '2m / PRO'}
-                    </Text>
                   </TouchableOpacity>
                 </View>
 
@@ -501,25 +531,26 @@ export default function UserProfileModal({
                 <View style={styles.primaryActions}>
                   <TouchableOpacity
                     onPress={() => {
+                      if (!profileReady) { setReload(value => value + 1); return; }
                       if (effectiveIsFriend && onOpenChat) {
                         onClose();
                         onOpenChat(person);
-                      } else if (effectivePending) {
-                        void handleCancelFriendRequest();
+                      } else if (effectiveIncoming) {
+                        void handleAcceptFriendRequest();
                       } else {
                         void handleAddFriend();
                       }
                     }}
-                    disabled={busy}
-                    style={[styles.primaryBtn, effectiveIsFriend ? styles.friendBtnDone : effectivePending ? styles.unfriendBtn : styles.friendBtn]}
+                    disabled={busy || profileLoading || (!profileReady && !profileError) || (profileReady && effectivePending)}
+                    style={[styles.primaryBtn, effectiveIsFriend ? styles.friendBtnDone : styles.friendBtn]}
                   >
                     <Ionicons
-                      name={effectiveIsFriend ? 'chatbubble-ellipses' : effectivePending ? 'close-circle' : 'person-add'}
+                      name={effectiveIsFriend ? 'chatbubble-ellipses' : effectiveIncoming ? 'checkmark-circle' : effectivePending ? 'time-outline' : 'person-add'}
                       size={17}
-                      color={effectiveIsFriend ? '#FFFFFF' : effectivePending ? palette.danger : palette.coral}
+                      color={effectiveIsFriend ? '#FFFFFF' : palette.coral}
                     />
-                    <Text style={[styles.primaryBtnText, effectiveIsFriend ? { color: '#FFFFFF' } : effectivePending ? { color: palette.danger } : { color: palette.coral }]}>
-                      {effectiveIsFriend ? 'Chat' : effectivePending ? 'Unsend Request' : 'Add Friend'}
+                    <Text style={[styles.primaryBtnText, { color: effectiveIsFriend ? '#FFFFFF' : palette.coral }]}>
+                      {busy ? 'Please wait…' : profileLoading || (!profileReady && !profileError) ? 'Checking…' : profileError ? 'Retry' : effectiveIsFriend ? 'Chat' : effectiveIncoming ? 'Accept Request' : effectivePending ? 'Request Sent' : 'Add Friend'}
                     </Text>
                   </TouchableOpacity>
 
@@ -540,6 +571,10 @@ export default function UserProfileModal({
                 </View>
 
                 {/* Separate Creator Mailbox Action for Creator Profiles */}
+                {!!profileError && <Text accessibilityRole="alert" style={{ color: palette.danger }}>{profileError}</Text>}
+                {profileReady && effectivePending && <TouchableOpacity disabled={busy} onPress={() => { void handleCancelFriendRequest(); }} style={{ paddingVertical: 12 }}>
+                  <Text style={{ color: palette.danger, textAlign: 'center' }}>Unsend Request</Text>
+                </TouchableOpacity>}
                 {isCreator && (
                   <TouchableOpacity
                     onPress={() => { setMailType('creator'); setSubView('mail'); }}
@@ -617,13 +652,14 @@ export default function UserProfileModal({
                   placeholder={mailType === 'creator' ? `Write to ${person.name}’s Creator Mailbox...` : `Write a personal mail to ${person.name}...`}
                   placeholderTextColor={palette.inkMuted}
                   multiline
-                  maxLength={2000}
+                  maxLength={20000}
                   style={[styles.textField, { minHeight: 120, textAlignVertical: 'top', paddingTop: 12 }]}
                 />
+                <MailTerms recipientId={person.id} subject={mailSubject} body={mailBody} />
                 <TouchableOpacity
-                  disabled={busy || !mailBody.trim()}
+                  disabled={busy || !mailBody.trim() || mailWords(mailSubject, mailBody) > MAIL_WORD_LIMIT}
                   onPress={() => { void handleSendMail(); }}
-                  style={[styles.sendFullBtn, mailType === 'creator' && { backgroundColor: palette.violet }, (busy || !mailBody.trim()) && { opacity: 0.45 }]}
+                  style={[styles.sendFullBtn, mailType === 'creator' && { backgroundColor: palette.violet }, (busy || !mailBody.trim() || mailWords(mailSubject, mailBody) > MAIL_WORD_LIMIT) && { opacity: 0.45 }]}
                 >
                   <Ionicons name="send" size={17} color="#FFFFFF" />
                   <Text style={styles.sendFullText}>{busy ? 'Sending...' : mailType === 'creator' ? 'Send to Creator Mailbox' : 'Send Mail'}</Text>

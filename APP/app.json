@@ -64,7 +64,7 @@
           "microphonePermission": "Allow Bloom to use your microphone for calls."
         }
       ],
-      "expo-notifications"
+      ["expo-notifications", { "defaultChannel": "default" }]
     ]
   }
 }
