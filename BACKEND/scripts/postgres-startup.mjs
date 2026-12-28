@@ -92,7 +92,9 @@ try {
   const { tokenHash, CHAT_LIFETIME_MS } = require('../dist/database.js');
   const { api } = require('../dist/api.js');
   db.prepare('DELETE FROM users WHERE is_demo=1').run();
-  const timestamp = new Date().toISOString();
+  const timestamp = new Date(Date.now() - 60000).toISOString();
+  const emptyChatTimestamp = new Date(Date.now() - 30000).toISOString();
+  const latestMessageTimestamp = new Date(Date.now() - 10000).toISOString();
   const insertUser = db.prepare('INSERT INTO users(id,token_hash,bloom_id,name,gender,is_demo,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)');
   for (const user of ['viewer', 'available', 'blocked', 'blocker', 'friend', 'partner', 'demo']) {
     insertUser.run(user, tokenHash(user), `bloom-${user}`, user, 'Man', Number(user === 'demo'), timestamp, timestamp);
@@ -103,10 +105,11 @@ try {
   const insertChat = db.prepare('INSERT INTO conversations(id,user_a,user_b,created_at) VALUES (?,?,?,?)');
   insertChat.run('chat-a', 'viewer', 'partner', timestamp);
   insertChat.run('chat-b', 'friend', 'viewer', timestamp);
+  insertChat.run('chat-empty', 'viewer', 'partner', emptyChatTimestamp);
   insertChat.run('unrelated', 'friend', 'partner', timestamp);
   insertChat.run('expired', 'viewer', 'available', new Date(Date.now() - CHAT_LIFETIME_MS - 60000).toISOString());
   const insertMessage = db.prepare("INSERT INTO messages(id,conversation_id,sender_id,type,text,created_at) VALUES (?,?,?,'text',?,?)");
-  insertMessage.run('incoming', 'chat-a', 'partner', 'Hello', timestamp);
+  insertMessage.run('incoming', 'chat-a', 'partner', 'Hello', latestMessageTimestamp);
   insertMessage.run('outgoing', 'chat-b', 'viewer', 'Sent', timestamp);
 
   const app = express();
@@ -131,11 +134,16 @@ try {
       const cards = (await get('/dating/cards')).cards.map(user => user.id).sort();
       assert.deepEqual(cards, nearby, 'Dating cards bind the viewer in every exclusion');
       const conversations = (await get('/conversations')).conversations;
-      assert.deepEqual(conversations.map(chat => chat.id).sort(), ['chat-a', 'chat-b'], 'Only current conversations belonging to the viewer are returned');
+      assert.deepEqual(conversations.map(chat => chat.id), ['chat-a', 'chat-empty', 'chat-b'], 'Current conversations sort by latest message, falling back to creation time for empty chats');
       const first = conversations.find(chat => chat.id === 'chat-a');
       assert.equal(first.partner.id, 'partner');
       assert.equal(first.lastMessage, 'Hello');
       assert.equal(first.unreadCount, 1);
+      assert.equal(first.updatedAt, latestMessageTimestamp);
+      const empty = conversations.find(chat => chat.id === 'chat-empty');
+      assert.equal(empty.lastMessage, null);
+      assert.equal(empty.updatedAt, emptyChatTimestamp);
+      assert.equal(empty.unreadCount, 0);
       const second = conversations.find(chat => chat.id === 'chat-b');
       assert.equal(second.partner.id, 'friend');
       assert.equal(second.unreadCount, 0);

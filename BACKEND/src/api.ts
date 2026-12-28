@@ -999,13 +999,15 @@ api.post('/points/transfer', (request, response) => {
 
 api.get('/conversations', (request, response) => {
   const user = auth(request);
-  const rows = db.prepare(`SELECT c.*, CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END AS partner_id,
+  const rows = db.prepare(`SELECT conversation_list.* FROM (
+    SELECT c.*, CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END AS partner_id,
     (SELECT CASE WHEN m.one_view = 1 THEN CASE WHEN m.viewed_at IS NOT NULL THEN 'Opened' WHEN m.type='video' THEN 'Play' ELSE 'View' END WHEN m.type='video' THEN 'Video' ELSE m.text END FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
     (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_at,
     (SELECT COUNT(*) FROM messages m LEFT JOIN conversation_reads cr ON cr.conversation_id = c.id AND cr.user_id = ?
       WHERE m.conversation_id = c.id AND m.sender_id <> ? AND (cr.last_read_at IS NULL OR m.created_at > cr.last_read_at)) AS unread_count
     FROM conversations c WHERE c.created_at > ? AND (c.user_a = ? OR c.user_b = ?)
-    ORDER BY COALESCE(last_message_at, c.created_at) DESC`).all(user.id, user.id, user.id, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), user.id, user.id) as Record<string, unknown>[];
+    ) AS conversation_list
+    ORDER BY COALESCE(conversation_list.last_message_at, conversation_list.created_at) DESC`).all(user.id, user.id, user.id, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), user.id, user.id) as Record<string, unknown>[];
   response.json({ conversations: rows.map((row) => {
     const partner = userById(String(row.partner_id)) as UserRow;
     const createdAt = String(row.created_at);
