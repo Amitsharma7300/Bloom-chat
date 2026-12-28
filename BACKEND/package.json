@@ -11,6 +11,7 @@
     "test:push": "npm run build && node scripts/push-e2e.mjs",
     "test:mail": "npm run build && node scripts/mail-e2e.mjs",
     "test:database": "npm run build && node scripts/postgres-startup.mjs && node scripts/video-migration.mjs",
+    "test:admin-voucher": "npm run build && node scripts/admin-voucher-e2e.mjs",
     "test:e2e": "npm run build && node scripts/realtime-sync-e2e.mjs && node scripts/video-migration.mjs && node scripts/e2e.mjs && node scripts/ads-e2e.mjs && node scripts/creator-e2e.mjs && node scripts/features-e2e.mjs && node scripts/profile-e2e.mjs && node scripts/reset-e2e.mjs"
   },
   "engines": {

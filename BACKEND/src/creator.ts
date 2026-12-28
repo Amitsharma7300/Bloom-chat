@@ -543,6 +543,61 @@ adminCreatorApi.get('/summary', (_request, response) => {
   response.setHeader('Cache-Control', 'no-store');
   response.json({ config: settings(), packages: db.prepare('SELECT * FROM coin_packages ORDER BY coins').all(), applications: db.prepare("SELECT a.id,a.user_id,u.name,u.bloom_id,u.gender,a.status,a.selfie_result,a.otp_result,a.submitted_at,a.reviewed_at,a.reviewer_note FROM creator_applications a JOIN users u ON u.id=a.user_id ORDER BY a.created_at DESC LIMIT 100").all(), withdrawals: db.prepare('SELECT w.*,u.name,u.bloom_id FROM creator_withdrawals w JOIN users u ON u.id=w.user_id ORDER BY w.created_at DESC LIMIT 100').all(), wallets: db.prepare('SELECT w.*,u.name,u.bloom_id FROM coin_wallets w JOIN users u ON u.id=w.user_id ORDER BY u.name LIMIT 200').all(), transactions: db.prepare('SELECT * FROM coin_transactions ORDER BY created_at DESC LIMIT 200').all(), audit: db.prepare('SELECT * FROM creator_admin_events ORDER BY created_at DESC LIMIT 200').all(), stats: { purchased: (db.prepare("SELECT COALESCE(SUM(purchased_delta),0) AS n FROM coin_transactions WHERE type='purchase'").get() as { n: number }).n, transferred: (db.prepare("SELECT COALESCE(SUM(-purchased_delta-earned_delta),0) AS n FROM coin_transactions WHERE type='transfer_sent'").get() as { n: number }).n, earned: (db.prepare("SELECT COALESCE(SUM(earned_delta),0) AS n FROM coin_transactions WHERE type='transfer_received'").get() as { n: number }).n, pendingWithdrawals: (db.prepare("SELECT COUNT(*) AS n FROM creator_withdrawals WHERE status='pending'").get() as { n: number }).n, paidCommissionPaise: (db.prepare("SELECT COALESCE(SUM(commission_paise),0) AS n FROM creator_withdrawals WHERE status='paid'").get() as { n: number }).n } });
 });
+
+type AdminVoucher = { code: string; coins: number; amount_paise: number; status: string; redeemed_by: string | null; creator_user_id: string | null };
+
+// Administrative gifts are immediately redeemed to the specified account.
+// They never debit another member, create a fake purchase, or expose an active
+// bearer code that could be redeemed by someone else.
+adminCreatorApi.post('/vouchers/grant', (request, response) => {
+  const body = z.object({
+    recipientBloomId: z.string().trim().toUpperCase().regex(/^(?:BLOOM-)?\d{6}$/).transform(value => value.startsWith('BLOOM-') ? value : 'BLOOM-' + value),
+    amountRupees: z.number().int().min(1).max(100000),
+    requestId: z.string().trim().min(8).max(100).regex(/^[A-Za-z0-9_-]+$/),
+    note: z.string().trim().max(100).default('Administrative voucher credit'),
+  }).strict().safeParse(request.body);
+  if (!body.success) return response.status(400).json({ error: 'Provide a valid Bloom ID, rupee amount and unique request ID' });
+  const recipient = db.prepare('SELECT id,bloom_id FROM users WHERE bloom_id=? AND is_demo=0').get(body.data.recipientBloomId) as { id: string; bloom_id: string } | undefined;
+  if (!recipient) return response.status(404).json({ error: 'Bloom ID not found' });
+  const amountPaise = body.data.amountRupees * 100;
+  const code = 'BLOOM-ADMIN-' + crypto.createHash('sha256').update(body.data.requestId).digest('hex').slice(0, 20).toUpperCase();
+  const matchingGrant = (voucher: AdminVoucher | undefined) => {
+    if (!voucher || voucher.creator_user_id !== null || voucher.status !== 'redeemed' || voucher.redeemed_by !== recipient.id || voucher.amount_paise !== amountPaise) {
+      throw new Error('Request ID already used for a different voucher grant');
+    }
+    return { voucher, duplicate: true };
+  };
+  try {
+    const outcome = db.transaction(() => {
+      const existing = db.prepare('SELECT * FROM coin_vouchers WHERE code=?').get(code) as AdminVoucher | undefined;
+      if (existing) return matchingGrant(existing);
+      const rate = settings().rupees_per_coin;
+      if (!Number.isSafeInteger(rate) || rate < 1 || body.data.amountRupees % rate !== 0) throw new Error('Rupee amount must convert to a whole number of Coins at the current rate');
+      const coins = body.data.amountRupees / rate;
+      const timestamp = now();
+      // The unique voucher code also serializes identical requests from
+      // different server instances; the losing insert must never credit again.
+      const inserted = db.prepare("INSERT OR IGNORE INTO coin_vouchers (code,creator_user_id,coins,amount_paise,status,redeemed_by,note,created_at,redeemed_at) VALUES (?,NULL,?,?,'redeemed',?,?,?,?)")
+        .run(code, coins, amountPaise, recipient.id, body.data.note, timestamp, timestamp);
+      if (!inserted.changes) return matchingGrant(db.prepare('SELECT * FROM coin_vouchers WHERE code=?').get(code) as AdminVoucher | undefined);
+      wallet(recipient.id);
+      db.prepare('UPDATE coin_wallets SET purchased_coins=purchased_coins+? WHERE user_id=?').run(coins, recipient.id);
+      record(recipient.id, 'voucher_redeemed', coins, 0, null, code, body.data.note, amountPaise);
+      adminEvent('voucher', code, 'grant', JSON.stringify({ requestId: body.data.requestId, recipientBloomId: recipient.bloom_id, amountRupees: body.data.amountRupees, coins }));
+      return { voucher: { code, coins, amount_paise: amountPaise, status: 'redeemed', redeemed_by: recipient.id, creator_user_id: null } as AdminVoucher, duplicate: false };
+    }).immediate();
+    publishToUser(recipient.id, { type: 'data.changed', at: now() });
+    return response.status(outcome.duplicate ? 200 : 201).json({
+      recipientBloomId: recipient.bloom_id,
+      duplicate: outcome.duplicate,
+      voucher: { code: outcome.voucher.code, coins: outcome.voucher.coins, amountRupees: outcome.voucher.amount_paise / 100, status: outcome.voucher.status },
+      wallet: walletStats(recipient.id),
+    });
+  } catch (error) {
+    return response.status(409).json({ error: error instanceof Error ? error.message : 'Voucher credit failed' });
+  }
+});
+
 adminCreatorApi.get('/applications/:id/photo/:step', (request, response) => {
   const row = db.prepare('SELECT selfie_encrypted,otp_photo_encrypted FROM creator_applications WHERE id=?').get(request.params.id) as Pick<Application, 'selfie_encrypted' | 'otp_photo_encrypted'> | undefined;
   const bytes = request.params.step === 'selfie' ? row?.selfie_encrypted : request.params.step === 'otp' ? row?.otp_photo_encrypted : null;
