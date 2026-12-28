@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { db, id, now } from './database.js';
 import { isPremium, type UserRow } from './domain.js';
 import type { AuthenticatedRequest } from './auth.js';
+import { subscriptionExpiry } from './subscriptionTerm.js';
+import { publishDirectoryChanged, publishToUser } from './realtime.js';
 
 type AdConfig = {
   enabled: number; male_interval: number; female_interval: number; other_interval: number;
@@ -212,6 +214,62 @@ adminAdvertisingApi.get('/summary', (_request, response) => {
     plans: db.prepare('SELECT * FROM premium_plans ORDER BY id').all(),
     subscriptions: db.prepare('SELECT user_id, provider, plan, status, expires_at, created_at FROM subscriptions ORDER BY created_at DESC LIMIT 50').all(),
   });
+});
+
+
+type AdminSubscription = { id: string; user_id: string; provider: string; plan: string; status: string; expires_at: string | null; created_at: string };
+const normalizeBloomId = (value: string) => value.toUpperCase().startsWith('BLOOM-') ? value.toUpperCase() : 'BLOOM-' + value;
+
+adminAdvertisingApi.get('/subscriptions/:bloomId', (request, response) => {
+  if (!/^(?:BLOOM-)?\d{6}$/i.test(request.params.bloomId)) return response.status(400).json({ error: 'Invalid Bloom ID' });
+  const user = db.prepare('SELECT id,bloom_id,premium_until FROM users WHERE bloom_id=? AND is_demo=0')
+    .get(normalizeBloomId(request.params.bloomId)) as { id: string; bloom_id: string; premium_until: string | null } | undefined;
+  if (!user) return response.status(404).json({ error: 'Bloom ID not found' });
+  const subscription = db.prepare('SELECT id,user_id,provider,plan,status,expires_at,created_at FROM subscriptions WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 1').get(user.id) as AdminSubscription | undefined;
+  response.json({ recipientBloomId: user.bloom_id, premium: Boolean(user.premium_until && Date.parse(user.premium_until) > Date.now()), premiumUntil: user.premium_until, subscription: subscription ? { id: subscription.id, provider: subscription.provider, plan: subscription.plan, status: subscription.status, expiresAt: subscription.expires_at } : null });
+});
+
+// Manual complimentary activation is recorded as an admin grant, not a store
+// purchase. Its deterministic ID prevents retries from extending the term twice.
+adminAdvertisingApi.post('/subscriptions/grant', (request, response) => {
+  const body = z.object({
+    recipientBloomId: z.string().trim().regex(/^(?:BLOOM-)?\d{6}$/i).transform(normalizeBloomId),
+    plan: z.enum(['weekly', 'monthly']),
+    requestId: z.string().trim().min(8).max(100).regex(/^[A-Za-z0-9_-]+$/),
+    note: z.string().trim().max(200).default('Complimentary administrative subscription'),
+  }).strict().safeParse(request.body);
+  if (!body.success) return response.status(400).json({ error: 'Provide a valid Bloom ID, subscription plan and unique request ID' });
+  const target = db.prepare('SELECT id,bloom_id FROM users WHERE bloom_id=? AND is_demo=0').get(body.data.recipientBloomId) as { id: string; bloom_id: string } | undefined;
+  if (!target) return response.status(404).json({ error: 'Bloom ID not found' });
+  const subscriptionId = 'sub_admin_' + crypto.createHash('sha256').update(body.data.requestId).digest('hex').slice(0, 24);
+  const replay = (existing: AdminSubscription | undefined) => {
+    if (!existing || existing.user_id !== target.id || existing.plan !== body.data.plan || existing.provider !== 'admin_grant' || !existing.expires_at) throw new Error('Request ID already used for a different subscription grant');
+    return { subscription: existing, duplicate: true };
+  };
+  try {
+    const result = db.transaction(() => {
+      const existing = db.prepare('SELECT * FROM subscriptions WHERE id=?').get(subscriptionId) as AdminSubscription | undefined;
+      if (existing) return replay(existing);
+      const timestamp = now();
+      const current = db.prepare('SELECT premium_until FROM users WHERE id=?').get(target.id) as { premium_until: string | null };
+      const base = current.premium_until && Date.parse(current.premium_until) > Date.parse(timestamp) ? current.premium_until : timestamp;
+      const expiresAt = subscriptionExpiry(base, body.data.plan);
+      const inserted = db.prepare("INSERT OR IGNORE INTO subscriptions(id,user_id,provider,plan,status,external_id,expires_at,created_at) VALUES (?,?,'admin_grant',?,'active',?,?,?)")
+        .run(subscriptionId, target.id, body.data.plan, body.data.requestId, expiresAt, timestamp);
+      if (!inserted.changes) return replay(db.prepare('SELECT * FROM subscriptions WHERE id=?').get(subscriptionId) as AdminSubscription | undefined);
+      db.prepare('UPDATE users SET premium_until=?,updated_at=? WHERE id=?').run(expiresAt, timestamp, target.id);
+      clearAdStateOnPremium(target.id);
+      db.prepare('INSERT INTO creator_admin_events(id,entity_type,entity_id,action,note,created_at) VALUES (?,?,?,?,?,?)')
+        .run(id('audit'), 'subscription', subscriptionId, 'grant', JSON.stringify({ requestId: body.data.requestId, recipientBloomId: target.bloom_id, plan: body.data.plan, expiresAt, note: body.data.note }), timestamp);
+      return { subscription: { id: subscriptionId, user_id: target.id, provider: 'admin_grant', plan: body.data.plan, status: 'active', expires_at: expiresAt, created_at: timestamp } as AdminSubscription, duplicate: false };
+    }).immediate();
+    publishToUser(target.id, { type: 'data.changed', at: now() });
+    publishDirectoryChanged();
+    const user = db.prepare('SELECT premium_until FROM users WHERE id=?').get(target.id) as { premium_until: string | null };
+    return response.status(result.duplicate ? 200 : 201).json({ recipientBloomId: target.bloom_id, duplicate: result.duplicate, premium: Boolean(user.premium_until && Date.parse(user.premium_until) > Date.now()), premiumUntil: user.premium_until, subscription: { id: result.subscription.id, provider: result.subscription.provider, plan: result.subscription.plan, status: result.subscription.status, expiresAt: result.subscription.expires_at } });
+  } catch (error) {
+    return response.status(409).json({ error: error instanceof Error ? error.message : 'Subscription activation failed' });
+  }
 });
 
 adminAdvertisingApi.patch('/config', (request, response) => {
