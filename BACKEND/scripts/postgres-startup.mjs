@@ -22,6 +22,9 @@ class TestNativeClient {
   querySync(sql, values = []) {
     statements.push(sql);
     if (/^SET TIME ZONE/i.test(sql)) return [];
+    // SQLite already supports 64-bit integers and has no ALTER COLUMN TYPE.
+    // Record PostgreSQL's widening statements for migration assertions below.
+    if (/^ALTER TABLE \w+ ALTER COLUMN \w+ TYPE BIGINT$/i.test(sql)) return [];
     if (/FROM information_schema.columns/i.test(sql)) {
       return store.pragma('table_info("' + String(values[0]).replaceAll('"', '""') + '")').map(column => ({ name: column.name }));
     }
@@ -60,6 +63,14 @@ try {
     return require(modulePath).db;
   };
   let db = boot();
+  const epochMigration = 'postgres_epoch_milliseconds_bigint_v1';
+  const epochAlters = () => statements.filter(sql => /^ALTER TABLE \w+ ALTER COLUMN \w+ TYPE BIGINT$/i.test(sql));
+  assert.ok(db.prepare('SELECT 1 FROM schema_migrations WHERE name=?').get(epochMigration));
+  assert.deepEqual(epochAlters(), [
+    'ALTER TABLE call_invitations ALTER COLUMN expires_at TYPE BIGINT',
+    'ALTER TABLE push_deliveries ALTER COLUMN expires_at TYPE BIGINT',
+    'ALTER TABLE push_deliveries ALTER COLUMN next_attempt_at TYPE BIGINT',
+  ]);
   assert.ok(db.prepare("SELECT 1 FROM schema_migrations WHERE name=?").get('mail_pricing_v1'));
   assert.ok(store.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mail_send_history'").get());
   assert.equal(statements.some(sql => /DROP TABLE coin_transactions\b/i.test(sql)), false, 'Current PostgreSQL coin schema must not trigger a SQLite rebuild');
@@ -71,6 +82,7 @@ try {
   const before = db.prepare('SELECT count(*) AS n FROM schema_migrations').get().n;
   db = boot();
   assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get().n, before, 'Restart must not rerun completed migrations');
+  assert.equal(epochAlters().length, 3, 'Restart must not repeat column alterations');
   assert.ok(db.prepare('SELECT 1 FROM coin_transactions WHERE id=?').get('preserved-transaction'), 'Existing financial records must survive restart');
 
   // Reproduce a deployment where base tables exist but the mail migration has
@@ -112,6 +124,32 @@ try {
   insertMessage.run('incoming', 'chat-a', 'partner', 'Hello', latestMessageTimestamp);
   insertMessage.run('outgoing', 'chat-b', 'viewer', 'Sent', timestamp);
 
+  // Reproduce the reported expiry query with an epoch value beyond int32.
+  const milliseconds = 1798482828111;
+  const expiresAt = milliseconds + 35000;
+  assert.ok(milliseconds > 2147483647);
+  db.prepare('INSERT INTO call_invitations(conversation_id,call_id,sender_id,recipient_id,mode,expires_at) VALUES (?,?,?,?,?,?)')
+    .run('chat-a', 'call-test', 'partner', 'viewer', 'Voice', expiresAt);
+  const activeCall = () => db.prepare('SELECT call_id,expires_at FROM call_invitations WHERE conversation_id=? AND expires_at>?').get('chat-a', milliseconds);
+  assert.deepEqual(activeCall(), { call_id: 'call-test', expires_at: expiresAt });
+  assert.equal(db.prepare('SELECT call_id FROM call_invitations WHERE expires_at>?').get(expiresAt), undefined);
+  db.prepare("INSERT INTO notifications(id,user_id,kind,title,body,created_at) VALUES (?,?,'incoming_call','Call','Call',?)")
+    .run('epoch-notification', 'viewer', timestamp);
+  db.prepare("INSERT INTO push_devices(token,user_id,platform,updated_at) VALUES (?,?,'android',?)").run('epoch-device', 'viewer', timestamp);
+  db.prepare("INSERT INTO push_deliveries(id,notification_id,token,data,expires_at,next_attempt_at) VALUES (?,?,?,'{}',?,?)")
+    .run('epoch-delivery', 'epoch-notification', 'epoch-device', expiresAt, milliseconds);
+  const dueDelivery = () => db.prepare('SELECT expires_at,next_attempt_at FROM push_deliveries WHERE next_attempt_at<=? AND expires_at>?').get(milliseconds, milliseconds);
+  assert.deepEqual(dueDelivery(), { expires_at: expiresAt, next_attempt_at: milliseconds });
+  // Simulate an existing deployment upgrading with queued records intact.
+  db.prepare('DELETE FROM schema_migrations WHERE name=?').run(epochMigration);
+  db = boot();
+  assert.equal(epochAlters().length, 6);
+  assert.deepEqual(activeCall(), { call_id: 'call-test', expires_at: expiresAt });
+  assert.deepEqual(dueDelivery(), { expires_at: expiresAt, next_attempt_at: milliseconds });
+  db = boot();
+  assert.equal(epochAlters().length, 6, 'The upgrade must remain repeat-safe');
+  db.prepare('DELETE FROM users WHERE is_demo=1 AND id<>?').run('demo');
+
   const app = express();
   app.use(api);
   const server = app.listen(0, '127.0.0.1');
@@ -151,7 +189,7 @@ try {
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
-  console.log('PostgreSQL adapter: startup, migrations, preservation, rollback, people, nearby, dating cards and conversations passed (test and production).');
+  console.log('PostgreSQL adapter: startup, bigint expiry migration, millisecond values, preservation, rollback, people, nearby, dating cards and conversations passed (test and production).');
 } finally {
   Module._load = originalLoad;
   for (const [key, value] of Object.entries(previousEnvironment)) {

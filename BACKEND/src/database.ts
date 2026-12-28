@@ -212,8 +212,8 @@ db.exec(`
     notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
     token TEXT NOT NULL REFERENCES push_devices(token) ON DELETE CASCADE,
     data TEXT NOT NULL,
-    expires_at INTEGER NOT NULL,
-    next_attempt_at INTEGER NOT NULL,
+    expires_at BIGINT NOT NULL,
+    next_attempt_at BIGINT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     receipt_id TEXT,
     UNIQUE(notification_id, token)
@@ -225,7 +225,7 @@ db.exec(`
     sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     mode TEXT NOT NULL,
-    expires_at INTEGER NOT NULL
+    expires_at BIGINT NOT NULL
   );
 `);
 
@@ -411,6 +411,19 @@ db.exec(`
 `);
 
 db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)');
+
+// SQLite INTEGER already holds 64-bit values; PostgreSQL INTEGER does not.
+// Upgrade existing deployments before any call or push expiry queries run.
+if (process.env.DATABASE_URL) db.transaction(() => {
+  const migration = 'postgres_epoch_milliseconds_bigint_v1';
+  if (db.prepare('SELECT 1 FROM schema_migrations WHERE name=?').get(migration)) return;
+  db.exec(`
+    ALTER TABLE call_invitations ALTER COLUMN expires_at TYPE BIGINT;
+    ALTER TABLE push_deliveries ALTER COLUMN expires_at TYPE BIGINT;
+    ALTER TABLE push_deliveries ALTER COLUMN next_attempt_at TYPE BIGINT;
+  `);
+  db.prepare('INSERT INTO schema_migrations(name) VALUES (?)').run(migration);
+})();
 
 // Upgrade existing coin_transactions tables to support vouchers, notes, and monetary_paise
 db.transaction(() => {
