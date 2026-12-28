@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import express from 'express';
 
 const require = createRequire(import.meta.url);
 const Module = require('node:module');
@@ -85,7 +86,64 @@ try {
     throw new Error('deliberate rollback');
   }), /deliberate rollback/);
   assert.equal(db.prepare('SELECT 1 FROM schema_migrations WHERE name=?').get('rollback-regression'), undefined);
-  console.log('PostgreSQL adapter startup: literal/bound metadata, fresh schema, restart, interrupted mail migration, record preservation and rollback passed.');
+
+  // Exercise the actual API handlers through the adapter: SQLite named bindings
+  // used to reach PostgreSQL unchanged in each of these four routes.
+  const { tokenHash, CHAT_LIFETIME_MS } = require('../dist/database.js');
+  const { api } = require('../dist/api.js');
+  db.prepare('DELETE FROM users WHERE is_demo=1').run();
+  const timestamp = new Date().toISOString();
+  const insertUser = db.prepare('INSERT INTO users(id,token_hash,bloom_id,name,gender,is_demo,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)');
+  for (const user of ['viewer', 'available', 'blocked', 'blocker', 'friend', 'partner', 'demo']) {
+    insertUser.run(user, tokenHash(user), `bloom-${user}`, user, 'Man', Number(user === 'demo'), timestamp, timestamp);
+  }
+  db.prepare('INSERT INTO blocks(user_id,blocked_id,created_at) VALUES (?,?,?)').run('viewer', 'blocked', timestamp);
+  db.prepare('INSERT INTO blocks(user_id,blocked_id,created_at) VALUES (?,?,?)').run('blocker', 'viewer', timestamp);
+  db.prepare('INSERT INTO friends(user_id,friend_id,created_at,approved_at) VALUES (?,?,?,?)').run('viewer', 'friend', timestamp, timestamp);
+  const insertChat = db.prepare('INSERT INTO conversations(id,user_a,user_b,created_at) VALUES (?,?,?,?)');
+  insertChat.run('chat-a', 'viewer', 'partner', timestamp);
+  insertChat.run('chat-b', 'friend', 'viewer', timestamp);
+  insertChat.run('unrelated', 'friend', 'partner', timestamp);
+  insertChat.run('expired', 'viewer', 'available', new Date(Date.now() - CHAT_LIFETIME_MS - 60000).toISOString());
+  const insertMessage = db.prepare("INSERT INTO messages(id,conversation_id,sender_id,type,text,created_at) VALUES (?,?,?,'text',?,?)");
+  insertMessage.run('incoming', 'chat-a', 'partner', 'Hello', timestamp);
+  insertMessage.run('outgoing', 'chat-b', 'viewer', 'Sent', timestamp);
+
+  const app = express();
+  app.use(api);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise(resolve => server.once('listening', resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const get = async route => {
+      const response = await fetch(base + route, { headers: { authorization: 'Bearer viewer' } });
+      assert.equal(response.status, 200, `${route} must succeed through the PostgreSQL adapter`);
+      return response.json();
+    };
+    for (const mode of ['test', 'production']) {
+      process.env.NODE_ENV = mode;
+      // Request middleware removes the expired chat, making available discoverable.
+      const discoverable = ['available', 'startup-user', ...(mode === 'test' ? ['demo'] : [])];
+      const people = (await get('/people')).people.map(user => user.id).sort();
+      assert.deepEqual(people, discoverable.sort(), 'People excludes existing conversations and approved friends');
+      const nearby = (await get('/people/nearby')).people.map(user => user.id).sort();
+      assert.deepEqual(nearby, [...discoverable, 'friend', 'partner'].sort(), 'Nearby excludes self and blocks in both directions');
+      const cards = (await get('/dating/cards')).cards.map(user => user.id).sort();
+      assert.deepEqual(cards, nearby, 'Dating cards bind the viewer in every exclusion');
+      const conversations = (await get('/conversations')).conversations;
+      assert.deepEqual(conversations.map(chat => chat.id).sort(), ['chat-a', 'chat-b'], 'Only current conversations belonging to the viewer are returned');
+      const first = conversations.find(chat => chat.id === 'chat-a');
+      assert.equal(first.partner.id, 'partner');
+      assert.equal(first.lastMessage, 'Hello');
+      assert.equal(first.unreadCount, 1);
+      const second = conversations.find(chat => chat.id === 'chat-b');
+      assert.equal(second.partner.id, 'friend');
+      assert.equal(second.unreadCount, 0);
+    }
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+  console.log('PostgreSQL adapter: startup, migrations, preservation, rollback, people, nearby, dating cards and conversations passed (test and production).');
 } finally {
   Module._load = originalLoad;
   for (const [key, value] of Object.entries(previousEnvironment)) {

@@ -365,12 +365,12 @@ api.get('/people', (request, response) => {
   const query = String(request.query.query ?? '').trim().toLowerCase();
   const gender = String(request.query.gender ?? 'All');
   const realMembersOnly = process.env.NODE_ENV === 'production' ? 'AND u.is_demo = 0' : '';
-  const rows = db.prepare(`SELECT * FROM users u WHERE u.id <> @userId ${realMembersOnly}
-    AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE user_id = @userId)
-    AND u.id NOT IN (SELECT user_id FROM blocks WHERE blocked_id = @userId)
-    AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = @userId AND f.friend_id = u.id AND f.approved_at IS NOT NULL)
-    AND NOT EXISTS (SELECT 1 FROM conversations c WHERE (c.user_a = @userId AND c.user_b = u.id) OR (c.user_b = @userId AND c.user_a = u.id))
-    ORDER BY u.is_demo ASC, u.updated_at DESC LIMIT 100`).all({ userId: user.id }) as UserRow[];
+  const rows = db.prepare(`SELECT * FROM users u WHERE u.id <> ? ${realMembersOnly}
+    AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE user_id = ?)
+    AND u.id NOT IN (SELECT user_id FROM blocks WHERE blocked_id = ?)
+    AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = ? AND f.friend_id = u.id AND f.approved_at IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM conversations c WHERE (c.user_a = ? AND c.user_b = u.id) OR (c.user_b = ? AND c.user_a = u.id))
+    ORDER BY u.is_demo ASC, u.updated_at DESC LIMIT 100`).all(user.id, user.id, user.id, user.id, user.id, user.id) as UserRow[];
   const people = rows
     .filter((person) => (gender === 'All' || person.gender === gender) && (!query || `${person.name} ${person.country} ${person.city} ${person.interests}`.toLowerCase().includes(query)))
     .map((person) => ({ ...publicUser(person, user), online: isUserOnline(person.id) }));
@@ -383,10 +383,10 @@ api.get('/people/nearby', (request, response) => {
   const maxRadiusKm = Number.isFinite(radiusParam) && radiusParam > 0 ? radiusParam : null;
   const gender = String(request.query.gender ?? 'All');
   const realMembersOnly = process.env.NODE_ENV === 'production' ? 'AND u.is_demo = 0' : '';
-  const rows = db.prepare(`SELECT * FROM users u WHERE u.id <> @userId ${realMembersOnly}
-    AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE user_id = @userId)
-    AND u.id NOT IN (SELECT user_id FROM blocks WHERE blocked_id = @userId)
-    ORDER BY u.is_demo ASC, u.updated_at DESC LIMIT 150`).all({ userId: viewer.id }) as UserRow[];
+  const rows = db.prepare(`SELECT * FROM users u WHERE u.id <> ? ${realMembersOnly}
+    AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE user_id = ?)
+    AND u.id NOT IN (SELECT user_id FROM blocks WHERE blocked_id = ?)
+    ORDER BY u.is_demo ASC, u.updated_at DESC LIMIT 150`).all(viewer.id, viewer.id, viewer.id) as UserRow[];
 
   const enriched = rows
     .filter((person) => gender === 'All' || person.gender === gender)
@@ -419,10 +419,10 @@ api.get('/dating/cards', (request, response) => {
   const today = new Date().toISOString().slice(0, 10);
   const tomorrow = new Date(Date.parse(`${today}T00:00:00.000Z`) + 86400_000).toISOString();
   const realMembersOnly = process.env.NODE_ENV === 'production' ? 'AND u.is_demo = 0' : '';
-  const candidates = db.prepare(`SELECT * FROM users u WHERE u.id <> @userId ${realMembersOnly}
-    AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE user_id = @userId)
-    AND u.id NOT IN (SELECT user_id FROM blocks WHERE blocked_id = @userId)
-    LIMIT 200`).all({ userId: viewer.id }) as UserRow[];
+  const candidates = db.prepare(`SELECT * FROM users u WHERE u.id <> ? ${realMembersOnly}
+    AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE user_id = ?)
+    AND u.id NOT IN (SELECT user_id FROM blocks WHERE blocked_id = ?)
+    LIMIT 200`).all(viewer.id, viewer.id, viewer.id) as UserRow[];
   const swipedTodayRows = db.prepare('SELECT target_id FROM dating_swipes WHERE user_id=? AND swipe_date=?').all(viewer.id, today) as { target_id: string }[];
   const swipedSet = new Set(swipedTodayRows.map((row) => row.target_id));
 
@@ -999,13 +999,13 @@ api.post('/points/transfer', (request, response) => {
 
 api.get('/conversations', (request, response) => {
   const user = auth(request);
-  const rows = db.prepare(`SELECT c.*, CASE WHEN c.user_a = @id THEN c.user_b ELSE c.user_a END AS partner_id,
+  const rows = db.prepare(`SELECT c.*, CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END AS partner_id,
     (SELECT CASE WHEN m.one_view = 1 THEN CASE WHEN m.viewed_at IS NOT NULL THEN 'Opened' WHEN m.type='video' THEN 'Play' ELSE 'View' END WHEN m.type='video' THEN 'Video' ELSE m.text END FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
     (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_at,
-    (SELECT COUNT(*) FROM messages m LEFT JOIN conversation_reads cr ON cr.conversation_id = c.id AND cr.user_id = @id
-      WHERE m.conversation_id = c.id AND m.sender_id <> @id AND (cr.last_read_at IS NULL OR m.created_at > cr.last_read_at)) AS unread_count
-    FROM conversations c WHERE c.created_at > @cutoff AND (c.user_a = @id OR c.user_b = @id)
-    ORDER BY COALESCE(last_message_at, c.created_at) DESC`).all({ id: user.id, cutoff: new Date(Date.now() - CHAT_LIFETIME_MS).toISOString() }) as Record<string, unknown>[];
+    (SELECT COUNT(*) FROM messages m LEFT JOIN conversation_reads cr ON cr.conversation_id = c.id AND cr.user_id = ?
+      WHERE m.conversation_id = c.id AND m.sender_id <> ? AND (cr.last_read_at IS NULL OR m.created_at > cr.last_read_at)) AS unread_count
+    FROM conversations c WHERE c.created_at > ? AND (c.user_a = ? OR c.user_b = ?)
+    ORDER BY COALESCE(last_message_at, c.created_at) DESC`).all(user.id, user.id, user.id, new Date(Date.now() - CHAT_LIFETIME_MS).toISOString(), user.id, user.id) as Record<string, unknown>[];
   response.json({ conversations: rows.map((row) => {
     const partner = userById(String(row.partner_id)) as UserRow;
     const createdAt = String(row.created_at);
