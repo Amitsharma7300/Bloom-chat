@@ -417,7 +417,7 @@ db.transaction(() => {
   const migration = 'coin_transactions_v2_vouchers';
   if (db.prepare('SELECT 1 FROM schema_migrations WHERE name = ?').get(migration)) return;
   const cols = db.pragma('table_info(coin_transactions)') as { name: string }[];
-  const tableSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='coin_transactions'").get() as { sql: string } | undefined)?.sql ?? '';
+  const tableSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get('coin_transactions') as { sql: string } | undefined)?.sql ?? '';
   if (!tableSql.includes('voucher_redeemed') || !cols.some((c) => c.name === 'note') || !cols.some((c) => c.name === 'monetary_paise')) {
     const hasNote = cols.some((c) => c.name === 'note');
     const hasPaise = cols.some((c) => c.name === 'monetary_paise');
@@ -447,7 +447,7 @@ db.transaction(() => {
 db.transaction(() => {
   const migration = 'coin_transactions_v3_call_unlock';
   if (db.prepare('SELECT 1 FROM schema_migrations WHERE name = ?').get(migration)) return;
-  const tableSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='coin_transactions'").get() as { sql: string } | undefined)?.sql ?? '';
+  const tableSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get('coin_transactions') as { sql: string } | undefined)?.sql ?? '';
   if (!tableSql.includes('call_unlock')) {
     db.exec(`
       CREATE TABLE coin_transactions_v3 (
@@ -571,7 +571,9 @@ export function now() {
 db.transaction(() => {
   const migration = 'mail_pricing_v1';
   if (db.prepare('SELECT 1 FROM schema_migrations WHERE name=?').get(migration)) return;
-  const tableSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='coin_transactions'").get() as { sql: string }).sql;
+  const table = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get('coin_transactions') as { sql: string } | undefined;
+  if (!table?.sql) throw new Error('Cannot migrate mail pricing: coin_transactions schema metadata is missing');
+  const tableSql = table.sql;
   if (!tableSql.includes("'mail_send'")) {
     db.exec(tableSql.replace(/CREATE TABLE\s+"?coin_transactions"?/i, 'CREATE TABLE coin_transactions_mail').replace("'call_unlock'", "'call_unlock','mail_send'"));
     db.exec(`INSERT INTO coin_transactions_mail SELECT * FROM coin_transactions;

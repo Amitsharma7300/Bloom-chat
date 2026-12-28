@@ -47,7 +47,9 @@ class PostgresAdapter implements DatabaseAdapter {
     if (/FROM\s+sqlite_master/i.test(normalized)) {
       return {
         get: (...values) => {
-          const table = String(values[0] ?? '');
+          // SQLite metadata queries use both bound and literal table names.
+          const literalName = /\bname\s*=\s*'((?:''|[^'])*)'/i.exec(normalized)?.[1];
+          const table = literalName === undefined ? String(values[0] ?? '') : literalName.replaceAll("''", "'");
           const sqlText: Record<string, string> = {
             messages: "CREATE TABLE messages (type TEXT CHECK(type IN ('text','image','video','location','points','call'))) ",
             message_media: "CREATE TABLE message_media (mime TEXT CHECK(mime IN ('image/jpeg','image/png','image/webp','video/mp4','video/quicktime','video/webm'))) ",
