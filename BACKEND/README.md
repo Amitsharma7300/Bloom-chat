@@ -5,7 +5,7 @@ Production-oriented Express and TypeScript API for Bloom's mobile application.
 ## Implemented
 
 - Anonymous, token-authenticated sessions with gender-correct default avatars
-- SQLite persistence with WAL, foreign keys, indexes, and graceful shutdown
+- SQLite persistence with WAL locally, plus managed PostgreSQL on Render; both use foreign keys and indexes
 - People discovery, gender-filtered matching, point charging, friends, likes, blocks, and reports
 - Persistent conversations and messages with authenticated WebSocket delivery
 - Automatic conversation and message deletion after 72 hours, with a startup and minute cleanup sweep
@@ -25,6 +25,14 @@ npm run dev
 ```
 
 The API listens on `http://localhost:5000`. In non-production environments it seeds five offline preview profiles for the Explore screen. They are labeled as previews in the app and are excluded from matchmaking. Production never seeds or returns these profiles. Real matching only selects registered users with a live WebSocket connection.
+
+## PostgreSQL on Render
+
+The API uses SQLite locally when `DATABASE_URL` is unset. If `DATABASE_URL` is set, it connects to PostgreSQL using the synchronous `pg-native` adapter and creates the current Bloom schema on startup. The first PostgreSQL startup expects an empty database; this does not copy accounts or other records from an existing SQLite database.
+
+For Render, create a managed PostgreSQL instance in the same region as the API. In the API service settings, set `DATABASE_URL` to the database's **Internal Database URL**. Keep the value in Render's environment settings and out of this repository and the mobile app. Deploy the API as a Docker service using this folder as the root directory and `Dockerfile` as the Dockerfile path so the native PostgreSQL client is built with its required system libraries. The Android app continues to connect to the API URL; it never connects directly to PostgreSQL.
+
+After deploying, check the API's `/health` endpoint. A successful response means the API can execute a query against its configured database. The database URL itself must not be added to the Android build.
 
 Validate changes with:
 

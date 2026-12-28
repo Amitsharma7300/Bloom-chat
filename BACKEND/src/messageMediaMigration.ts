@@ -1,6 +1,6 @@
-import type Database from 'better-sqlite3';
+import type { DatabaseAdapter } from './databaseAdapter.js';
 
-export function migrateVideoMessages(db: Database.Database) {
+export function migrateVideoMessages(db: DatabaseAdapter) {
   const sql = (name: string) => (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(name) as { sql: string }).sql;
   const messagesNeedUpdate = !sql('messages').includes("'video'");
   const mediaNeedUpdate = !sql('message_media').includes("'video/mp4'");

@@ -1,9 +1,9 @@
 import { migrateVideoMessages } from './messageMediaMigration.js';
 import 'dotenv/config';
-import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createDatabase } from './databaseAdapter.js';
 
 const dataDirectory = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
@@ -11,11 +11,13 @@ const dataDirectory = process.env.DATA_DIR
 
 fs.mkdirSync(dataDirectory, { recursive: true });
 
-export const db = new Database(path.join(dataDirectory, 'bloom.sqlite'));
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-db.pragma('busy_timeout = 5000');
-db.pragma('secure_delete = ON');
+export const db = createDatabase(path.join(dataDirectory, 'bloom.sqlite'), process.env.DATABASE_URL);
+if (!process.env.DATABASE_URL) {
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
+  db.pragma('secure_delete = ON');
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -346,7 +348,7 @@ db.exec(`
   );
   CREATE TABLE IF NOT EXISTS coin_transactions (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    type TEXT NOT NULL CHECK(type IN ('purchase','transfer_sent','transfer_received','withdrawal_hold','withdrawal_refund','voucher_created','voucher_redeemed','voucher_cancelled','call_unlock')),
+    type TEXT NOT NULL CHECK(type IN ('purchase','transfer_sent','transfer_received','withdrawal_hold','withdrawal_refund','voucher_created','voucher_redeemed','voucher_cancelled','call_unlock','mail_send')),
     purchased_delta INTEGER NOT NULL DEFAULT 0, earned_delta INTEGER NOT NULL DEFAULT 0,
     related_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
     reference_id TEXT,
